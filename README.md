@@ -43,6 +43,12 @@ and [Graph memory](https://github.com/orbsh/wiki/blob/main/graph-memory-en.md):
   data alone), and an exact name/alias point lookup is the second entrance. No lexical index, no fusion stage, no
   summarization pass, no second storage engine.
 
+## Where the control flow lives
+
+The session's truth is the channel log, and a turn is one projection read plus one append. k10r evaluates its own compression policy at that read — the assembled size against the caller's window, and the member's read cursor as the prompt-cache clock — and the verdict, with each tail operation's prompt and span, rides the projection as data. The caller runs each prompt as an out-of-band branch turn over the same immutable prefix and hands the summary back through the checkpoint door; it does not choose the cut, and has no door to request compression at all.
+
+The division that follows: the executor holds no session state, a fork is zero-copy because the checkpoint is shared, and a new tail operation is a table entry rather than a hook. The argument, its costs, and what a loop-centric plugin framework would have to give up to imitate the shape: [The Projection-Centric Agent Runtime](https://github.com/orbsh/wiki/blob/main/projection-centric-agent-runtime-en.md).
+
 ## Crates
 
 | Crate | Role |
