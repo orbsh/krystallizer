@@ -39,6 +39,8 @@
 
 由此得到的分工：执行器不持有会话状态，分叉因为共享 checkpoint 而零拷贝，新的旁路操作是表里一行而不是一个钩子。论证、代价，以及循环中心的插件框架要拿什么去换这个形态，见 [投影中心的 Agent 运行时](https://github.com/orbsh/wiki/blob/main/projection-centric-agent-runtime.md)。
 
+这一切的前提——记忆围绕成员与 channel 组织，而不是围绕一台工作站；以及这个 store 今天为团队做了什么、还没做什么：[液态团队与气态运行时](docs/team-shaped-memory.zh-CN.md)。
+
 ## Crates
 
 | Crate | 作用 |

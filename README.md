@@ -49,6 +49,8 @@ The session's truth is the channel log, and a turn is one projection read plus o
 
 The division that follows: the executor holds no session state, a fork is zero-copy because the checkpoint is shared, and a new tail operation is a table entry rather than a hook. The argument, its costs, and what a loop-centric plugin framework would have to give up to imitate the shape: [The Projection-Centric Agent Runtime](https://github.com/orbsh/wiki/blob/main/projection-centric-agent-runtime-en.md).
 
+The premise behind all of it — memory organized around members and channels, not around a workstation, and what the store does and does not do for a team yet: [The liquid team and the gaseous runtime](docs/team-shaped-memory.md).
+
 ## Crates
 
 | Crate | Role |
