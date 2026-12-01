@@ -461,13 +461,21 @@ URL）。`name` 仍是**身份**：唯一，且是检索锚点——向量覆盖
 ```rust
 #[ok_ns(44)]
 #[ok_index(by_state { fields(state) })]     // [state][scope][node_id]
+#[ok_index(by_task_id { fields(task_id) })] // [task_id][scope][node_id]
 pub struct TaskSheet {
     pub state: String,        // open | doing | blocked | done —— 闭集
     pub next: String,         // 下一步做什么，生产者自己的话
     pub created_at: u64,      // 开单时调用方的时钟
     pub updated_at: u64,      // ... 最后一次迁移时
+    pub task_id: Uuid7,       // 对外身份；nil = 这个字段出现之前写的行
 }
 ```
+
+`task_id` 是任务在 **node id 之外**的身份：调用方可以在开单时给一个 uuid7，不给就由存储
+用同一个时钟铸一个。频道的主体、或被带到另一个部署的引用，拿的就是它；`node_id` 仍是图内部
+的地址（`by_task_id` 面把一个解析成另一个）。一个 uuid 只命名一个任务：重复给同一个是幂等，
+给一个已有身份的任务另一个则拒绝；nil 对谁都答"没有"。字段出现之前写的行解码成 nil，
+由 `backfill_task_ids(scope)` 一次性补上。
 
 三条门，不多不少：`POST /tasks/{scope}`（开单，按名字幂等）、
 `POST /tasks/{scope}/{node_id}/move`（状态与/或下一步；**缺席的字段不动**）、

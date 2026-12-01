@@ -1516,6 +1516,11 @@ pub struct OpenTaskBody {
     /// at the call site (gravity ADR-0003 §3).
     #[serde(default)]
     pub finishes_on: Vec<u64>,
+    /// The task's EXTERNAL identity (a uuid7), when the caller mints it. Absent =
+    /// the store mints one from `ts_ms`; naming a DIFFERENT uuid for a task that
+    /// already has one is refused — two identities are two tasks.
+    #[serde(default)]
+    pub task_id: Option<String>,
     #[serde(default)]
     pub ts_ms: Option<u64>,
 }
@@ -1538,6 +1543,10 @@ pub struct MoveTaskBody {
 #[derive(Debug, Serialize)]
 struct TaskDto {
     node_id: u64,
+    /// The task's external identity (a uuid7): the name a channel's subject or a
+    /// caller outside this store holds. Nil on a sheet written before the
+    /// identity existed and not yet moved or backfilled.
+    task_id: String,
     name: String,
     state: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -1554,12 +1563,14 @@ struct TaskDto {
 #[derive(Debug, Serialize)]
 struct TaskLandedDto {
     node_id: u64,
+    task_id: String,
     created: bool,
 }
 
 fn task_dto(task: mem_core::TaskView) -> TaskDto {
     TaskDto {
         node_id: task.node_id,
+        task_id: task.task_id.to_string(),
         name: task.name,
         state: task.state,
         next: task.next,
@@ -1578,6 +1589,13 @@ async fn open_task(
     Json(body): Json<OpenTaskBody>,
 ) -> Result<Json<TaskLandedDto>, FactError> {
     let now = body.ts_ms.unwrap_or_else(crate::now_ms);
+    let task_id = match body.task_id.as_deref() {
+        Some(raw) => Some(raw.parse::<mem_core::Uuid7>().map_err(|_| FactError {
+            error: format!("`{raw}` is not a task id (a uuid)"),
+            status: StatusCode::BAD_REQUEST,
+        })?),
+        None => None,
+    };
     let mut graph = state.graph.lock().await;
     let landed = graph
         .open_task(
@@ -1587,12 +1605,14 @@ async fn open_task(
                 next: body.next,
                 state: body.state,
                 finishes_on: body.finishes_on,
+                task_id,
             },
             now,
         )
         .map_err(FactError::from)?;
     Ok(Json(TaskLandedDto {
         node_id: landed.node_id,
+        task_id: landed.task_id.to_string(),
         created: landed.created,
     }))
 }

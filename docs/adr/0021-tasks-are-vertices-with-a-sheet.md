@@ -49,8 +49,19 @@ ns 44  TaskSheet  [scope][node_id]
          next        the next action, the producer's words
          created_at  the caller's clock when it was opened
          updated_at  the caller's clock at the last move
-         #[ok_index(by_state { fields(state) })]  ->  [state][scope][node_id]
+         task_id     the EXTERNAL identity (uuid7; nil on a row that predates it)
+         #[ok_index(by_state { fields(state) })]      ->  [state][scope][node_id]
+         #[ok_index(by_task_id { fields(task_id) })]  ->  [task_id][scope][node_id]
 ```
+
+`task_id` is the task's identity OUTSIDE the node-id space — what a channel's
+subject or a reference carried to another deployment holds. The caller may state
+it at open (idempotent on the name; a different uuid for a task that already has
+one is refused), and the store mints one from the same clock when it does not.
+`node_id` stays the graph's internal address; the face resolves one to the other.
+A row written before the field existed decodes as nil and is stamped once by
+`backfill_task_ids`. Which is the general rule this follows: a thing that can be
+named from OUTSIDE the store gets a uuid identity, not a node id.
 
 Three reasons this is a sheet and not props or columns:
 

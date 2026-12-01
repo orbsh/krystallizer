@@ -565,13 +565,24 @@ What CHANGES about a task lives beside it, in ns 44, keyed by the same `EntityKe
 ```rust
 #[ok_ns(44)]
 #[ok_index(by_state { fields(state) })]     // [state][scope][node_id]
+#[ok_index(by_task_id { fields(task_id) })] // [task_id][scope][node_id]
 pub struct TaskSheet {
     pub state: String,        // open | doing | blocked | done — a CLOSED set
     pub next: String,         // the next action, in the producer's words
     pub created_at: u64,      // the caller's clock when it was opened
     pub updated_at: u64,      // ... at the last move
+    pub task_id: Uuid7,       // the EXTERNAL identity; nil = written before it existed
 }
 ```
+
+`task_id` is the task's identity OUTSIDE the node-id space: a uuid7 the caller may
+state at open, or one the store mints from the same clock. It is what a channel's
+subject or a reference carried to another deployment holds, while `node_id` stays
+the graph's internal address (`by_task_id` resolves one to the other). A uuid names
+exactly one task: restating the same one is a no-op, a DIFFERENT one for a task that
+already has an identity is refused, and the nil uuid answers nobody. Rows written
+before the field existed decode as nil and are stamped once by
+`backfill_task_ids(scope)`.
 
 Three doors and no more: `POST /tasks/{scope}` (open, idempotent on the name),
 `POST /tasks/{scope}/{node_id}/move` (state and/or next; a field that is absent is

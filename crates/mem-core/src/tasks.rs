@@ -29,12 +29,13 @@
 use std::collections::BTreeMap;
 
 use okm_core::model::index::scan_index_exact;
-use okm_core::Document;
+use okm_core::{Document, Uuid7};
 
 use crate::code::code_name;
 use crate::graph::{EntityKey, FactTuple, GraphStore, IngestError, Relation, Term};
 
 use __OkmIndex_TaskSheet_by_state as ByState;
+use __OkmIndex_TaskSheet_by_task_id as ByTaskId;
 
 /// The kind a task vertex carries. A task IS this kind and nothing else marks
 /// it: `by_kind` is how the graph already asks for "the tasks of this scope".
@@ -66,6 +67,7 @@ pub const FINISHES_ON: &str = "finishes_on";
 #[ok_ns(44)]
 #[ok_name("task_sheets")]
 #[ok_index(by_state { fields(state) })]
+#[ok_index(by_task_id { fields(task_id) })]
 pub struct TaskSheet {
     /// `open` / `doing` / `blocked` / `done` (see [`TASK_STATES`]). A cold field
     /// rather than a `Vocab<u16>`: the face is probed with the label's own
@@ -79,6 +81,18 @@ pub struct TaskSheet {
     pub created_at: u64,
     /// The caller's clock at the last state or `next` change.
     pub updated_at: u64,
+    /// The task's EXTERNAL identity — a uuid7 the caller may state, or one the
+    /// store mints from the same clock. It exists so a task can be named from
+    /// outside the node-id space (a channel's subject, a reference carried to
+    /// another deployment) without exposing `node_id`, which stays the graph's
+    /// internal address.
+    ///
+    /// The field is LAST on purpose: a row written before the identity existed
+    /// is a valid prefix, so it decodes through `#[ok_default]` as the nil uuid
+    /// (and the backfill mints one). `nil` never answers a `by_task_id` probe —
+    /// no task is addressed by "no id".
+    #[ok_default(::okm_core::Uuid7::default())]
+    pub task_id: Uuid7,
 }
 
 /// WHAT THIS MEMORY STILL OWES, as the text a turn reads — the store's own rendering, because
@@ -130,6 +144,7 @@ mod owed {
     fn task(node_id: u64, state: &str, name: &str, next: &str, finishes_on: Vec<u64>) -> TaskView {
         TaskView {
             node_id,
+            task_id: Default::default(),
             name: name.to_string(),
             state: state.to_string(),
             next: next.to_string(),
@@ -194,6 +209,7 @@ impl TaskSheet {
             next: String::new(),
             created_at: 0,
             updated_at: 0,
+            task_id: Uuid7::default(),
         }
     }
 }
@@ -210,6 +226,10 @@ pub struct TaskDecl {
     /// which step the work belongs to; a binding is ADDED, never rewritten — an
     /// edge that should go away is withdrawn, and no door pretends otherwise.
     pub finishes_on: Vec<u64>,
+    /// The task's external identity, when the caller mints it. `None` = the
+    /// store mints one from `now`; a caller that names a DIFFERENT uuid for a
+    /// task that already has one is refused (two identities are two tasks).
+    pub task_id: Option<Uuid7>,
 }
 
 /// The answer to "open this task": the id it landed on, and whether this call
@@ -218,6 +238,7 @@ pub struct TaskDecl {
 pub struct TaskLanded {
     pub node_id: u64,
     pub created: bool,
+    pub task_id: Uuid7,
 }
 
 /// One task as the door reports it: the vertex's identity and the sheet's state,
@@ -225,6 +246,9 @@ pub struct TaskLanded {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TaskView {
     pub node_id: u64,
+    /// The task's external identity (see [`TaskSheet::task_id`]). Nil for a task
+    /// whose sheet predates the identity and has not been backfilled or moved.
+    pub task_id: Uuid7,
     pub name: String,
     pub state: String,
     pub next: String,
@@ -282,6 +306,11 @@ impl GraphStore {
             props: BTreeMap::new(),
         };
         let (node_id, created) = self.put_entity(scope, &term)?;
+        // The identity: the caller's, or one minted from the same clock the sheet
+        // is stamped with (a replay of the same open under the same clock would
+        // mint the same millisecond, but the random tail still differs — that is
+        // why a task's identity is stored, never re-derived).
+        let mine = decl.task_id.unwrap_or_else(|| Uuid7::with_millis(now));
         if !created {
             // An existing node keeps its kind, so a name that is a person or a
             // skill must not become a task by declaration (ADR-0015's rule).
@@ -295,6 +324,22 @@ impl GraphStore {
                     decl.name
                 )));
             }
+            let existing = self.task_sheet(scope, node_id)?;
+            // A uuid names ONE task. Opening an existing task under a different
+            // uuid would leave two external names for one node, and every later
+            // lookup would depend on which spelling arrived first.
+            if let (Some(wanted), Some(sheet)) = (decl.task_id, &existing) {
+                if sheet.task_id != Uuid7::default() && wanted != sheet.task_id {
+                    return Err(IngestError::Refused(format!(
+                        "`{}` is already task {}; a second identity is a different task",
+                        decl.name, sheet.task_id
+                    )));
+                }
+            }
+            let task_id = match &existing {
+                Some(sheet) if sheet.task_id != Uuid7::default() => sheet.task_id,
+                _ => mine,
+            };
             // Opening a task that is already open RESTATES it and does not move it.
             // Writing the sheet here would be the quiet bug: a retried or duplicated
             // tool call would drag a task out of `doing` back into `open` and reset
@@ -302,22 +347,44 @@ impl GraphStore {
             // would be the call that loses the work's progress. A caller that wants
             // the task changed says so at `/move`.
             //
-            // The BINDING is the exception, and it is safe to restate: an edge
+            // A vertex that never had a sheet (it was created by a fact mentioning
+            // it) is the exception: there is no progress to lose, and the identity
+            // has to land somewhere or the task could never be addressed.
+            if existing.is_none() {
+                let sheet = TaskSheet {
+                    state,
+                    next: decl.next.clone().unwrap_or_default(),
+                    created_at: now,
+                    updated_at: now,
+                    task_id,
+                };
+                self.put_task_sheet(scope, node_id, &sheet)?;
+            }
+            // The BINDING is the other exception, and it is safe to restate: an edge
             // carries no clock and no state, so re-stating it is idempotent (the
             // ingest answers `Bumped` for one that already stands). That is what
             // lets a turn bind a task it opened in an earlier turn.
             self.bind_finishes_on(scope, &decl.name, &decl.finishes_on)?;
-            return Ok(TaskLanded { node_id, created });
+            return Ok(TaskLanded {
+                node_id,
+                created,
+                task_id,
+            });
         }
         let sheet = TaskSheet {
             state,
             next: decl.next.clone().unwrap_or_default(),
             created_at: now,
             updated_at: now,
+            task_id: mine,
         };
         self.put_task_sheet(scope, node_id, &sheet)?;
         self.bind_finishes_on(scope, &decl.name, &decl.finishes_on)?;
-        Ok(TaskLanded { node_id, created })
+        Ok(TaskLanded {
+            node_id,
+            created,
+            task_id: mine,
+        })
     }
 
     /// Move a task: a state and/or a next action. `None` leaves that part as it
@@ -341,6 +408,13 @@ impl GraphStore {
         let old = self
             .task_sheet(scope, node_id)?
             .unwrap_or_else(TaskSheet::opened);
+        // A sheet written before the identity existed mints one on its first
+        // move: the door is the moment a caller names the task again.
+        let task_id = if old.task_id == Uuid7::default() {
+            Uuid7::with_millis(now)
+        } else {
+            old.task_id
+        };
         let sheet = TaskSheet {
             state: match state {
                 Some(raw) => checked_state(raw)?,
@@ -352,11 +426,13 @@ impl GraphStore {
             },
             created_at: old.created_at,
             updated_at: now,
+            task_id,
         };
         self.put_task_sheet(scope, node_id, &sheet)?;
         let finishes_on = self.bound_codes(scope, node_id)?;
         let view = TaskView {
             node_id,
+            task_id: sheet.task_id,
             name: row.name,
             state: sheet.state,
             next: sheet.next,
@@ -436,6 +512,7 @@ impl GraphStore {
         let finishes_on = self.bound_codes(scope, node_id)?;
         Ok(TaskRead::Found(Box::new(TaskView {
             node_id,
+            task_id: sheet.task_id,
             name: row.name,
             state: sheet.state,
             next: sheet.next,
@@ -443,6 +520,66 @@ impl GraphStore {
             updated_at: sheet.updated_at,
             finishes_on,
         })))
+    }
+
+    /// A task by its EXTERNAL identity: the `by_task_id` face answers the sheet's
+    /// key, and the ordinary read fills the view. The nil uuid is refused as a
+    /// probe — no task is addressed by "no id", and a face entry under nil would
+    /// otherwise answer on behalf of every row written before the identity
+    /// existed.
+    pub fn task_by_id(&mut self, scope: u64, task_id: Uuid7) -> Result<TaskRead, IngestError> {
+        if task_id == Uuid7::default() {
+            return Ok(TaskRead::Absent);
+        }
+        let node_id = {
+            let sheets = self.sheet_collection();
+            let entries = scan_index_exact::<_, ByTaskId>(
+                sheets.store(),
+                TaskSheet::NS_PREFIX,
+                task_id.as_bytes(),
+            )
+            .map_err(|e| IngestError::Storage(e.to_string()))?;
+            entries
+                .into_iter()
+                .filter(|(_, key)| key.decoded.scope == scope)
+                .map(|(_, key)| key.decoded.node_id)
+                .next()
+        };
+        match node_id {
+            Some(node_id) => self.task(scope, node_id),
+            None => Ok(TaskRead::Absent),
+        }
+    }
+
+    /// Mint identities for sheets written before `task_id` existed: one rewrite
+    /// per row, clocked by the row's own `updated_at` (else its `created_at`, else
+    /// the epoch), so nothing is reordered. Answers how many rows it stamped.
+    ///
+    /// A backfill is a WRITE, so it is a door of its own, not something a read
+    /// performs on the way past (a read that silently rewrote rows would make
+    /// every replica a writer).
+    pub fn backfill_task_ids(&mut self, scope: u64) -> Result<usize, IngestError> {
+        let mut stamped = 0usize;
+        for (node_id, row) in self.scope_entities(scope)? {
+            if row.kind.as_str() != Some(TASK_KIND) {
+                continue;
+            }
+            let Some(mut sheet) = self.task_sheet(scope, node_id)? else {
+                continue;
+            };
+            if sheet.task_id != Uuid7::default() {
+                continue;
+            }
+            let clock = if sheet.updated_at != 0 {
+                sheet.updated_at
+            } else {
+                sheet.created_at
+            };
+            sheet.task_id = Uuid7::with_millis(clock);
+            self.put_task_sheet(scope, node_id, &sheet)?;
+            stamped += 1;
+        }
+        Ok(stamped)
     }
 
     /// The tasks of a scope, optionally only those in one state.
@@ -498,5 +635,49 @@ impl GraphStore {
         }
         out.sort_by_key(|task| task.node_id);
         Ok(out)
+    }
+}
+
+/// The identity's own tests: a sheet written before `task_id` existed is a valid
+/// prefix of the current layout, so the backfill has to be able to see it, stamp
+/// it once, and leave it alone afterwards.
+#[cfg(test)]
+mod identity_tests {
+    use super::TaskDecl;
+    use crate::graph::GraphStore;
+    use okm_core::Uuid7;
+
+    #[test]
+    fn the_backfill_stamps_a_sheet_written_before_the_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut graph = GraphStore::open(dir.path()).unwrap();
+        let landed = graph
+            .open_task(
+                1,
+                &TaskDecl {
+                    name: "an-old-task".to_string(),
+                    next: None,
+                    state: None,
+                    finishes_on: Vec::new(),
+                    task_id: None,
+                },
+                5_000,
+            )
+            .unwrap();
+        // Rewrite the sheet the way a pre-identity build left it: a row with no
+        // identity at all.
+        let mut sheet = graph.task_sheet(1, landed.node_id).unwrap().unwrap();
+        sheet.task_id = Uuid7::default();
+        graph.put_task_sheet(1, landed.node_id, &sheet).unwrap();
+
+        assert_eq!(graph.backfill_task_ids(1).unwrap(), 1);
+        let after = graph.task_sheet(1, landed.node_id).unwrap().unwrap();
+        assert_ne!(after.task_id, Uuid7::default(), "the sweep minted one");
+        assert_eq!(after.task_id.millis(), 5_000, "clocked by the row, not now");
+        assert_eq!(
+            graph.backfill_task_ids(1).unwrap(),
+            0,
+            "a second pass stamps nothing"
+        );
     }
 }

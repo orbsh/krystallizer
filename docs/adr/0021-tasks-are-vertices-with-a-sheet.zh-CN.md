@@ -43,8 +43,16 @@ ns 44  TaskSheet  [scope][node_id]
          next        下一步做什么，生产者自己的话
          created_at  开单时调用方的时钟
          updated_at  最后一次迁移时调用方的时钟
-         #[ok_index(by_state { fields(state) })]  ->  [state][scope][node_id]
+         task_id     对外身份（uuid7；字段出现之前写的行为 nil）
+         #[ok_index(by_state { fields(state) })]      ->  [state][scope][node_id]
+         #[ok_index(by_task_id { fields(task_id) })]  ->  [task_id][scope][node_id]
 ```
+
+`task_id` 是任务在 **node id 之外**的身份——频道的主体、或被带到另一个部署的引用，拿的就是它。
+调用方可以在开单时给（按名字幂等；给一个已有身份的任务另一个 uuid 则拒绝），不给就由存储用同一
+个时钟铸一个。`node_id` 仍是图内部的地址；面对一个解析成另一个。字段出现之前写的行解码成 nil，
+由 `backfill_task_ids` 一次性补上。它遵循的通用规则是：能被**存储之外**指名的一等物，拿 uuid
+身份，不拿 node id。
 
 为什么是副表而不是 props、也不是行上的列，三条：
 

@@ -24,6 +24,7 @@ fn decl(name: &str) -> TaskDecl {
         next: None,
         state: None,
         finishes_on: Vec::new(),
+        task_id: None,
     }
 }
 
@@ -103,6 +104,7 @@ fn reopening_a_task_does_not_drag_it_back_to_open() {
                 next: None,
                 state: None,
                 finishes_on: Vec::new(),
+                task_id: None,
             },
             3_000,
         )
@@ -286,4 +288,58 @@ fn listing_a_scope_does_not_leak_across_scopes() {
     );
     assert_eq!(listed[0].node_id, mine.node_id);
     assert_ne!(mine.node_id, theirs.node_id);
+}
+
+/// A task carries an external identity beside its node id: the uuid is what a
+/// channel's subject (or a caller outside this store) holds, and the `by_task_id`
+/// face resolves it back to the vertex's own address.
+#[test]
+fn a_task_carries_an_identity_that_is_not_its_node_id() {
+    let (_dir, mut graph) = open_store();
+    let landed = graph
+        .open_task(1, &decl("ship the face change"), 1_700_000_000_000)
+        .unwrap();
+    let TaskRead::Found(task) = graph.task(1, landed.node_id).unwrap() else {
+        panic!("the task reads back");
+    };
+    assert_eq!(task.task_id, landed.task_id);
+    assert_ne!(task.task_id, mem_core::Uuid7::default());
+    assert_eq!(
+        task.task_id.millis(),
+        1_700_000_000_000,
+        "stamped by the open"
+    );
+
+    let TaskRead::Found(by_id) = graph.task_by_id(1, task.task_id).unwrap() else {
+        panic!("the face answers the uuid");
+    };
+    assert_eq!(by_id.node_id, landed.node_id);
+    // The nil uuid addresses nobody: a face entry under nil would answer on
+    // behalf of every row written before the identity existed.
+    assert!(matches!(
+        graph.task_by_id(1, mem_core::Uuid7::default()).unwrap(),
+        TaskRead::Absent
+    ));
+}
+
+/// A caller-minted identity is kept, restating the same task under it is a no-op,
+/// and a DIFFERENT uuid for a task that already has one is refused — two
+/// identities are two tasks.
+#[test]
+fn a_caller_minted_identity_is_kept_and_never_replaced() {
+    let (_dir, mut graph) = open_store();
+    let id = mem_core::Uuid7::with_millis(42);
+    let mut named = decl("ship the face change");
+    named.task_id = Some(id);
+    let landed = graph.open_task(1, &named, 1_000).unwrap();
+    assert_eq!(landed.task_id, id);
+    assert_eq!(graph.open_task(1, &named, 2_000).unwrap().task_id, id);
+
+    let mut other = decl("ship the face change");
+    other.task_id = Some(mem_core::Uuid7::with_millis(43));
+    let refused = graph.open_task(1, &other, 3_000);
+    assert!(
+        refused.is_err(),
+        "a second identity must be refused: {refused:?}"
+    );
 }
