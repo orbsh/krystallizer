@@ -111,10 +111,24 @@ pub fn render_owed(tasks: &[TaskView]) -> Option<String> {
     }
     let mut block =
         String::from("Tasks this memory still holds (id - state - name - next action):");
+    /// THE ID the model passes back to `move_task`: the task's external identity.
+    /// A row written before the identity existed answers by its node id until a
+    /// move (or the backfill) stamps one — which is why the door accepts both
+    /// spellings, and only the decimal one is transitional.
+    fn owed_id(task: &TaskView) -> String {
+        if task.task_id == Uuid7::default() {
+            task.node_id.to_string()
+        } else {
+            task.task_id.to_string()
+        }
+    }
+
     for task in owed {
         block.push_str(&format!(
             "\n- {} - {} - {}",
-            task.node_id, task.state, task.name
+            owed_id(task),
+            task.state,
+            task.name
         ));
         if !task.next.is_empty() {
             block.push_str(&format!(" - {}", task.next));

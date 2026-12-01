@@ -478,7 +478,7 @@ pub struct TaskSheet {
 由 `backfill_task_ids(scope)` 一次性补上。
 
 三条门，不多不少：`POST /tasks/{scope}`（开单，按名字幂等）、
-`POST /tasks/{scope}/{node_id}/move`（状态与/或下一步；**缺席的字段不动**）、
+`POST /tasks/{scope}/{id}/move`（`{id}` 是任务的 uuid；身份出现之前写的行仍按 node id 应答）（状态与/或下一步；**缺席的字段不动**）、
 `GET /tasks/{scope}?state=open`（枚举，走面）。刻意没有依赖门：给一张图配第二套词汇，
 就是多一样要同步的东西。
 

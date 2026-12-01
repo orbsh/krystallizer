@@ -585,10 +585,11 @@ before the field existed decode as nil and are stamped once by
 `backfill_task_ids(scope)`.
 
 Three doors and no more: `POST /tasks/{scope}` (open, idempotent on the name),
-`POST /tasks/{scope}/{node_id}/move` (state and/or next; a field that is absent is
-left ALONE), `GET /tasks/{scope}?state=open` (the enumeration, off the face). There
-is deliberately no dependency door: a second vocabulary for one graph is a second
-thing to keep in step.
+`POST /tasks/{scope}/{id}/move` (`{id}` is the task's uuid — a row written before
+the identity existed answers by its node id; state and/or next, a field that is
+absent is left ALONE), `GET /tasks/{scope}?state=open` (the enumeration, off the
+face). There is deliberately no dependency door: a second vocabulary for one graph
+is a second thing to keep in step.
 
 `gravity` lists the open tasks into every turn's prompt, best effort — a store that
 cannot answer does not fail the turn. That is what makes a turn start from what is

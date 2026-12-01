@@ -67,7 +67,8 @@ ns 44  TaskSheet  [scope][node_id]
 
 ```text
 POST /tasks/{scope}                     开单（按名字幂等）
-POST /tasks/{scope}/{node_id}/move      状态与/或下一步；缺席即不动
+POST /tasks/{scope}/{id}/move           任务的 uuid（身份出现之前的行：它的 node id）
+                                        状态与/或下一步；缺席即不动
 GET  /tasks/{scope}?state=open          枚举
 ```
 

@@ -364,3 +364,55 @@ async fn the_doors_keep_the_three_mistakes_apart() {
         .unwrap();
     assert_eq!(empty.status(), 400);
 }
+
+/// A task's uuid is the name its listings (and the turn's owed block) show, so the
+/// move door takes it — while the node id a pre-identity row still answers by keeps
+/// working until the first move stamps the uuid.
+#[tokio::test]
+async fn a_task_moves_by_its_uuid_and_an_unknown_uuid_is_404() {
+    let (base, _dir) = spawn_server().await;
+    let client = reqwest::Client::new();
+
+    let opened: Value = client
+        .post(format!("{base}/tasks/37"))
+        .json(&json!({ "name": "by uuid", "ts_ms": 1_000 }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let task_id = opened["task_id"].as_str().unwrap().to_string();
+    assert!(!task_id.is_empty(), "the open answers with the identity");
+
+    let moved: Value = client
+        .post(format!("{base}/tasks/37/{task_id}/move"))
+        .json(&json!({ "state": "doing", "ts_ms": 2_000 }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(moved["state"], json!("doing"));
+    assert_eq!(moved["task_id"], json!(task_id), "the identity is stable");
+
+    // An unknown uuid is absence, not a mistake in the reference's shape.
+    let unknown = "0190aaaa-0000-7000-8000-000000000000";
+    let miss = client
+        .post(format!("{base}/tasks/37/{unknown}/move"))
+        .json(&json!({ "state": "done" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(miss.status(), 404);
+
+    // Neither a uuid nor a number is the caller's bug.
+    let junk = client
+        .post(format!("{base}/tasks/37/not-an-id/move"))
+        .json(&json!({ "state": "done" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(junk.status(), 400);
+}

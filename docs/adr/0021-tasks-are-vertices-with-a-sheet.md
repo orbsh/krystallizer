@@ -79,7 +79,8 @@ Three reasons this is a sheet and not props or columns:
 
 ```text
 POST /tasks/{scope}                     open (idempotent on the name)
-POST /tasks/{scope}/{node_id}/move      state and/or next; absent = left alone
+POST /tasks/{scope}/{id}/move           the task's uuid (a pre-identity row: its node id)
+                                        state and/or next; absent = left alone
 GET  /tasks/{scope}?state=open          the enumeration
 ```
 

@@ -1580,6 +1580,30 @@ fn task_dto(task: mem_core::TaskView) -> TaskDto {
     }
 }
 
+/// Resolve a task reference from the path: the uuid a listing (or the turn's owed
+/// block) shows, or — for a row written before the identity existed — its node id.
+/// The two spellings are disjoint, and the decimal one is transitional: the first
+/// move stamps the uuid onto the sheet, after which the uuid is the only name.
+fn resolve_task_ref(
+    graph: &mut mem_core::GraphStore,
+    scope: u64,
+    raw: &str,
+) -> Result<Option<u64>, FactError> {
+    if let Ok(task_id) = raw.parse::<mem_core::Uuid7>() {
+        return Ok(
+            match graph.task_by_id(scope, task_id).map_err(FactError::from)? {
+                mem_core::TaskRead::Found(task) => Some(task.node_id),
+                _ => None,
+            },
+        );
+    }
+    let node_id = raw.parse::<u64>().map_err(|_| FactError {
+        error: format!("`{raw}` is neither a task uuid nor a node id"),
+        status: StatusCode::BAD_REQUEST,
+    })?;
+    Ok(Some(node_id))
+}
+
 /// `POST /tasks/{scope}` — open a task. Idempotent on the name: opening twice is
 /// opening once (the name is what facts reach it by), and `created` says which
 /// happened.
@@ -1617,16 +1641,18 @@ async fn open_task(
     }))
 }
 
-/// `POST /tasks/{scope}/{node_id}/move` — move a task: a state, a next action, or
-/// both. 404 for an unknown id and 400 for a node that is not a task, because a
-/// wrong id and a wrong expectation are different mistakes.
+/// `POST /tasks/{scope}/{id}/move` — move a task: a state, a next action, or
+/// both. `{id}` is the task's uuid (what a listing or the owed block shows) or,
+/// transitionally, its node id for a row written before the identity existed.
+/// 404 for an unknown id and 400 for a node that is not a task, because a wrong
+/// id and a wrong expectation are different mistakes.
 ///
-/// A verb and not `PATCH /tasks/{scope}/{node_id}`, matching the store's other
+/// A verb and not `PATCH /tasks/{scope}/{id}`, matching the store's other
 /// actions (`/touch`, `/promote`): one door shape for "do something to this node",
 /// so a caller never has to know which HTTP verb a particular action took.
 async fn move_task(
     State(state): State<Arc<MemState>>,
-    Path((scope, node_id)): Path<(u64, u64)>,
+    Path((scope, task_ref)): Path<(u64, String)>,
     Json(body): Json<MoveTaskBody>,
 ) -> axum::response::Response {
     let now = body.ts_ms.unwrap_or_else(crate::now_ms);
@@ -1638,6 +1664,11 @@ async fn move_task(
             .into_response();
     }
     let mut graph = state.graph.lock().await;
+    let node_id = match resolve_task_ref(&mut graph, scope, &task_ref) {
+        Ok(Some(node_id)) => node_id,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(error) => return error.into_response(),
+    };
     match graph.set_task_state(
         scope,
         node_id,
