@@ -82,7 +82,7 @@ use okm_core::{
 use okm_lake::bridge::EdgeTable;
 use okm_lake::snapshot::parquet_io::EdgeRestore;
 use okm_vector::ExactIndex;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 /// Entity node collection (ADR-0010 §1's ns 36 — allocated at landing,
@@ -2576,7 +2576,7 @@ impl GraphStore {
     /// the one thing a caller cannot work out from the id it got back.
     pub fn put_entity(&mut self, scope: u64, term: &Term) -> Result<(u64, bool), IngestError> {
         let existed = self.entity_by_name(scope, &term.value)?.is_some();
-        match self.resolve(scope, term)? {
+        match self.resolve(scope, term, &BTreeMap::new())? {
             Endpoint::Entity(node_id) => Ok((node_id, !existed)),
             // A `user` term resolves into the identity collection (ADR-0014),
             // never into a corpus node: there is no node id to hand back, and
@@ -2590,8 +2590,61 @@ impl GraphStore {
     /// Land one fact (ADR-0010 §1 steps 1–2): resolve both endpoints to
     /// nodes, then link the fact or adjudicate it against an incumbent.
     pub fn ingest(&mut self, scope: u64, fact: &FactTuple) -> Result<IngestOutcome, IngestError> {
-        let src = self.resolve(scope, &fact.head)?;
-        let dst = self.resolve(scope, &fact.tail)?;
+        self.ingest_prepared(scope, fact, &BTreeMap::new())
+    }
+
+    /// The texts this batch would have to embed: the names no entity row answers for yet.
+    ///
+    /// It is a READ — one point read per distinct name, no model call — so the caller can run the
+    /// model with NO lock held: k10r's write lock is the whole store, and a forward pass per new
+    /// name is time every reader waits on. The answer is a plan, not a promise: a name this call
+    /// misses (another writer created it in between, or the props move the text) is embedded inline
+    /// by `ingest_prepared`, so a stale plan costs latency and never correctness.
+    pub fn missing_embeddings(
+        &mut self,
+        scope: u64,
+        facts: &[FactTuple],
+    ) -> Result<Vec<String>, IngestError> {
+        if self.embedder.is_none() {
+            // No engine = empty vector frames (ADR-0003), so there is nothing to compute and
+            // nothing for the caller to do outside the lock.
+            return Ok(Vec::new());
+        }
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut out = Vec::new();
+        for fact in facts {
+            for term in [&fact.head, &fact.tail] {
+                // A `user` term names a REGISTERED identity: it creates nothing and carries no
+                // vector (ADR-0014), so it never needs a forward pass.
+                if term.type_label == USER_KIND {
+                    continue;
+                }
+                if self.entity_by_name(scope, &term.value)?.is_some() {
+                    continue;
+                }
+                let text = embedding_text(&term.value, &term.props);
+                if seen.insert(text.clone()) {
+                    out.push(text);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Ingest with the new nodes' vectors computed ahead of the lock.
+    ///
+    /// `prepared` is keyed by the TEXT that is embedded (name + props), not by the name: the vector
+    /// is a function of the text, and a name whose props differ is a different text. A miss — or a
+    /// vector of the wrong width, which is a caller that embedded with another model — falls back
+    /// to the engine inside this call: the slow path, never a wrong one.
+    pub fn ingest_prepared(
+        &mut self,
+        scope: u64,
+        fact: &FactTuple,
+        prepared: &BTreeMap<String, Vec<f32>>,
+    ) -> Result<IngestOutcome, IngestError> {
+        let src = self.resolve(scope, &fact.head, prepared)?;
+        let dst = self.resolve(scope, &fact.tail, prepared)?;
         let functional = matches!(
             fact.rel.props.get(FUNCTIONAL_PROP),
             Some(Variant::Bool(true))
@@ -2740,7 +2793,12 @@ impl GraphStore {
     /// every fact about it, so they MERGE into the node's dynamic
     /// segment (a same-named attribute takes the newer value; the rest
     /// survive, unlike a wholesale replace).
-    fn resolve(&mut self, scope: u64, term: &Term) -> Result<Endpoint, IngestError> {
+    fn resolve(
+        &mut self,
+        scope: u64,
+        term: &Term,
+        prepared: &BTreeMap<String, Vec<f32>>,
+    ) -> Result<Endpoint, IngestError> {
         // The `user` type token names a REGISTERED member (ADR-0014): the value
         // is the wire reference `member-{channel}-{member}`, resolved through
         // the identity collection. Nothing is created on a miss — a person is
@@ -2780,12 +2838,23 @@ impl GraphStore {
         // (an entity's semantic handle). No engine = EMPTY frame, a legal row
         // the retrieval side skips. An engine that fails to embed is an error
         // the caller sees — never a silently vectorless node.
+        //
+        // The forward pass is the expensive half and it need not happen here: a caller that
+        // planned ahead (`missing_embeddings`, then the model with no lock held) hands the vector
+        // in `prepared`, keyed by the text. A miss embeds inline — the slow path, never a wrong one.
+        let text = embedding_text(&term.value, &term.props);
         let embedding = match &self.embedder {
-            Some(engine) => Vector::new(
-                engine
-                    .embed(&embedding_text(&term.value, &term.props))
-                    .map_err(|e| IngestError::Embedding(e.to_string()))?,
-            ),
+            Some(engine) => match prepared.get(&text) {
+                // The width is the store's contract: a vector that is not this engine's is a
+                // caller's mistake, and taking it would put a row in the index no query can
+                // compare against.
+                Some(vector) if vector.len() == engine.dims() => Vector::new(vector.clone()),
+                _ => Vector::new(
+                    engine
+                        .embed(&text)
+                        .map_err(|e| IngestError::Embedding(e.to_string()))?,
+                ),
+            },
             None => Vector::new(Vec::new()),
         };
         let row = EntityRow {

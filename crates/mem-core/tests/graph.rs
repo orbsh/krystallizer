@@ -16,7 +16,7 @@
 use mem_core::graph::{
     FactTuple, GraphStore, IngestError, IngestOutcome, MergeReport, SplitReport,
 };
-use mem_core::{EntityKey, EntityRow, Facts, RenderFormat, LITERAL_KIND};
+use mem_core::{Embedder, EntityKey, EntityRow, Facts, RenderFormat, LITERAL_KIND};
 use okm_core::okm_value::Variant;
 use okm_core::{Document, EdgeKey, KeyEncode, Members, NodeRef, Vector};
 use tempfile::tempdir;
@@ -1672,5 +1672,100 @@ fn a_split_moves_the_named_edges_and_leaves_the_rest() {
     assert!(
         graph.split(1, source, "nope", "company", &stray).is_err(),
         "splitting an edge this entity does not touch is refused"
+    );
+}
+
+/// An engine that counts its calls. The split between planning and writing exists only because the
+/// forward pass is the expensive half and k10r's lock is the whole store — so the claim "the model
+/// runs outside the write path" is asserted here by counting, not trusted.
+struct CountingEngine {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl mem_core::Embedder for CountingEngine {
+    fn dims(&self) -> usize {
+        3
+    }
+
+    fn embed(&self, text: &str) -> Result<Vec<f32>, mem_core::EmbedError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // Deterministic and unit length (the index compares by cosine); these tests read the CALL
+        // count, not the similarity.
+        Ok(
+            mem_core::l2_normalize(vec![text.len() as f32, 1.0, 0.0])
+                .unwrap_or(vec![1.0, 0.0, 0.0]),
+        )
+    }
+}
+
+#[test]
+fn the_embedding_happens_between_the_two_locked_phases() {
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    let engine = Arc::new(CountingEngine {
+        calls: Default::default(),
+    });
+    let dir = tempdir().unwrap();
+    let mut graph = GraphStore::open(dir.path())
+        .unwrap()
+        .with_embedder(engine.clone());
+    let facts = vec![
+        tuple(r#"["alpha","thing",{},"RELATES_TO",{},"beta","thing",{}]"#),
+        tuple(r#"["gamma","thing",{},"RELATES_TO",{},"beta","thing",{}]"#),
+    ];
+
+    // The plan is a read: three new names, each TEXT once, and no forward pass.
+    let plan = graph.missing_embeddings(1, &facts).unwrap();
+    assert_eq!(plan.len(), 3, "one text per new name: {plan:?}");
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        0,
+        "the plan embedded nothing"
+    );
+
+    // The caller embeds with no lock held, then lands the batch — which embeds nothing.
+    let mut prepared = std::collections::BTreeMap::new();
+    for text in &plan {
+        prepared.insert(text.clone(), engine.embed(text).unwrap());
+    }
+    for fact in &facts {
+        graph.ingest_prepared(1, fact, &prepared).unwrap();
+    }
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        3,
+        "the write path embedded nothing"
+    );
+
+    // A caller that planned nothing is still correct — it pays the model inline, once, for the
+    // one name that is new (`beta` already exists).
+    graph
+        .ingest(
+            1,
+            &tuple(r#"["delta","thing",{},"RELATES_TO",{},"beta","thing",{}]"#),
+        )
+        .unwrap();
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        4,
+        "one inline fallback, for `delta` only"
+    );
+
+    // A vector of another model's width is not this store's contract: it is refused by falling
+    // back to the engine, not stored as a row no query could compare against.
+    let mut wrong = std::collections::BTreeMap::new();
+    wrong.insert("epsilon".to_string(), vec![0.0, 1.0]);
+    graph
+        .ingest_prepared(
+            1,
+            &tuple(r#"["epsilon","thing",{},"RELATES_TO",{},"beta","thing",{}]"#),
+            &wrong,
+        )
+        .unwrap();
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        5,
+        "a wrong-width vector is re-embedded, never taken"
     );
 }

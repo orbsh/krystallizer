@@ -65,7 +65,7 @@ community id），但**维护**那个结构从来不是消费方的活儿。所�
 | `GET /members?name=` / `GET /members/{m}` | `ChannelStore::members_named`（精确匹配；不带 name = `all_members`）/ `ChannelStore::member`（未知 id = 404） | members (42) | 已落（2026-11-04） |
 | `POST /teams` / `GET /teams` / `GET /teams/{id}` | `ChannelStore::put_team`（正文 `{display_name?, team_id?, created_ms?}`；再登记一次即改名，首个时钟不动）/ `teams`（目录）/ `team`（不存在 = 404） | teams (48) | 已落（2026-12-01）——只有身份：谁在团队里是普通事实，不是门 |
 | `GET /runs/{scope}` / `GET /runs/{scope}/{id}` / `PUT /runs/{scope}/{id}` | `GraphStore::runs_of`（该 scope 的 run 摘要）/ `run`（快照 + 它的 revision）/ `put_run_if`（不透明字节，按调用方上次读到的 revision 条件写） | runs (47) | 已落（2026-11） |
-| `POST /memories/{scope}` | 对数组的**每个元素**调 `GraphStore::ingest`（元素就是 8 元组；`scope` 走路径）。2026-10-22 改多条：畸形元素答 `refused` 并带核心自己的原因，同批其他条目照常落地；只有 body 不是数组才是 400 | 实体（36）+ 事实（37） | 已落（2026-10-17），多条（2026-10-22） |
+| `POST /memories/{scope}` | 对数组的**每个元素**调 `GraphStore::ingest`（元素就是 8 元组；`scope` 走路径）。2026-10-22 改多条：畸形元素答 `refused` 并带核心自己的原因，同批其他条目照常落地；只有 body 不是数组才是 400。2026-12-01：这一门分三段——`missing_embeddings`（持锁）、不持锁跑模型、`ingest_prepared`（持锁）——所以一个新名字很多的批次不会把存储锁在整段前向上 | 实体（36）+ 事实（37） | 已落（2026-10-17），多条（2026-10-22），三段（2026-12-01） |
 | `POST /memories/{scope}/recall`（body：`{q, k, ts_ms, format}` 的数组） | 逐查询调 `GraphStore::recall`（落点 → 着陆到的**社区**的桶 → 一种表示：渲染好的带 id 文本，或 `format=struct` 时只给数据；按权重排序、受 `budget` 封顶；无 engine = 空答案） | 实体（36）+ 事实（37） | 已落（2026-10-20） |
 | `GET /memories/{scope}/entities/{name}` | `GraphStore::entity_by_name`（名/别名精确入口；未知名字 404） | 实体（36） | 已落（2026-10-17） |
 | `POST /memories/{scope}/edges/{id}/touch` | `GraphStore::touch`（调用方上报的工具调用：计数加一、权重重折；未知边或别的 scope 404） | facts (37) | 已落（2026-10-19） |

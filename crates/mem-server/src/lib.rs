@@ -45,6 +45,11 @@ pub struct MemState {
     /// opened without an engine lands empty vector frames instead (a legal
     /// row, which is what the storage tests take).
     graph: tokio::sync::Mutex<GraphStore>,
+    /// The same engine the graph holds, reachable with the lock DOWN. A new node's vector is a
+    /// model forward, and the graph's lock is the whole store: the door embeds the batch's new
+    /// names between two locked phases (`missing_embeddings` → embed → `ingest_prepared`), so a
+    /// reader never waits on a tokenizer.
+    embedder: Option<Arc<dyn mem_core::Embedder>>,
     /// The compression policy's numbers (ADR-0008 §4). The engine is
     /// pure, so the parameters are the whole of its deployment state.
     compression: mem_core::CompressionParams,
@@ -262,6 +267,7 @@ fn build(
         store: tokio::sync::Mutex::new(stores.channels),
         graph: tokio::sync::Mutex::new(graph),
         log: tokio::sync::Mutex::new(stores.log.with_max_rows(log_max_rows)),
+        embedder,
         compression,
         lake,
     });
@@ -2087,13 +2093,43 @@ async fn ingest_facts(
             status: StatusCode::BAD_REQUEST,
         });
     };
+    // THREE PHASES, and the middle one holds NO lock. The graph lock is the whole store, and a new
+    // node's vector is a model forward (ADR-0003): a batch with a hundred new names would make
+    // every reader wait for a hundred forward passes. So — read which texts are missing (locked,
+    // one point read per distinct name), embed them (unlocked), land the batch (locked). A name
+    // that appears between the phases, or a width the engine does not recognise, is embedded
+    // inline by the store: a stale plan costs latency and never correctness.
+    let decoded: Vec<Result<FactTuple, _>> = items.iter().map(FactTuple::from_value).collect();
+    let facts: Vec<FactTuple> = decoded
+        .iter()
+        .filter_map(|fact| fact.as_ref().ok().cloned())
+        .collect();
+    let prepared = {
+        let mut graph = state.graph.lock().await;
+        graph.missing_embeddings(scope, &facts)?
+    };
+    let prepared = match (&state.embedder, prepared.is_empty()) {
+        (Some(engine), false) => {
+            let mut map: std::collections::BTreeMap<String, Vec<f32>> =
+                std::collections::BTreeMap::new();
+            for text in prepared {
+                match engine.embed(&text) {
+                    Ok(vector) => {
+                        map.insert(text, vector);
+                    }
+                    // A forward pass that fails is answered by the fact that needs it: it falls
+                    // back to the inline path and reports the engine's own error, as before.
+                    Err(_) => break,
+                }
+            }
+            map
+        }
+        _ => Default::default(),
+    };
     let mut graph = state.graph.lock().await;
     let mut answers = Vec::with_capacity(items.len());
-    for item in items {
-        // `from_value` already answers the core's error, so there is nothing
-        // to convert: the tuple's decode failure and the ingest refusal travel
-        // to the caller through the same type.
-        let landed = FactTuple::from_value(item).and_then(|fact| graph.ingest(scope, &fact));
+    for landed in decoded.into_iter() {
+        let landed = landed.and_then(|fact| graph.ingest_prepared(scope, &fact, &prepared));
         answers.push(match landed {
             Ok(outcome) => serde_json::json!(IngestOutcomeDto::from(outcome)),
             Err(e) => serde_json::json!({

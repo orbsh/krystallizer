@@ -82,6 +82,16 @@ discipline, not a new bottleneck. The trade the mode buys with is latency: an
 in-process embed is a memory operation, a remote one adds a round trip to every
 ingest and every landing.
 
+A new node's vector is computed for the node's text, and the forward pass runs
+BETWEEN the two locked phases of a write (2026-12-01): the store answers which
+texts are missing (`missing_embeddings`, a point read per distinct name, no model
+call), the shell embeds them with NO lock held, and the batch lands with those
+vectors in hand (`ingest_prepared`). k10r's write lock is the whole store, so a
+batch that introduces fifty names would otherwise make every reader wait for
+fifty forward passes. Nothing about WHICH vector a node gets moves: a text the
+plan missed, or a vector whose width is not the engine's, is embedded inline
+inside the write — a stale plan costs latency and never correctness.
+
 **Vector search: `okm-vector`'s index over a per-ns in-memory table.** The
 corpus is per-user; tens of thousands of vectors fit memory by orders of
 magnitude, so the exact path answers in sub-millisecond time and no other
