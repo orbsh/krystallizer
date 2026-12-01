@@ -63,6 +63,7 @@ community id），但**维护**那个结构从来不是消费方的活儿。所�
 | `POST /channels/{c}/members` / `GET /channels/{c}/members` | `ChannelStore::join`（身份行 + 关系行，一个批）/ `ChannelStore::members`（`memberships` 上的前缀扫描） | members (42) + memberships (46) | 已落（2026-11-04） |
 | `GET /members/{m}/channels?app=&solo=` | `ChannelStore::channels_of(member)`——`by_member` 前导面，再按频道行自己的过滤 | memberships (46) + channels (45) | 已落（2026-11-04） |
 | `GET /members?name=` / `GET /members/{m}` | `ChannelStore::members_named`（精确匹配；不带 name = `all_members`）/ `ChannelStore::member`（未知 id = 404） | members (42) | 已落（2026-11-04） |
+| `POST /teams` / `GET /teams` / `GET /teams/{id}` | `ChannelStore::put_team`（正文 `{display_name?, team_id?, created_ms?}`；再登记一次即改名，首个时钟不动）/ `teams`（目录）/ `team`（不存在 = 404） | teams (48) | 已落（2026-12-01）——只有身份：谁在团队里是普通事实，不是门 |
 | `GET /runs/{scope}` / `GET /runs/{scope}/{id}` / `PUT /runs/{scope}/{id}` | `GraphStore::runs_of`（该 scope 的 run 摘要）/ `run`（快照 + 它的 revision）/ `put_run_if`（不透明字节，按调用方上次读到的 revision 条件写） | runs (47) | 已落（2026-11） |
 | `POST /memories/{scope}` | 对数组的**每个元素**调 `GraphStore::ingest`（元素就是 8 元组；`scope` 走路径）。2026-10-22 改多条：畸形元素答 `refused` 并带核心自己的原因，同批其他条目照常落地；只有 body 不是数组才是 400 | 实体（36）+ 事实（37） | 已落（2026-10-17），多条（2026-10-22） |
 | `POST /memories/{scope}/recall`（body：`{q, k, ts_ms, format}` 的数组） | 逐查询调 `GraphStore::recall`（落点 → 着陆到的**社区**的桶 → 一种表示：渲染好的带 id 文本，或 `format=struct` 时只给数据；按权重排序、受 `budget` 封顶；无 engine = 空答案） | 实体（36）+ 事实（37） | 已落（2026-10-20） |

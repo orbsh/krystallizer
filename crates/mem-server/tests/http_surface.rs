@@ -1691,3 +1691,91 @@ async fn a_channels_scope_is_the_rows_and_not_the_reads() {
         "nor is it a reopening"
     );
 }
+
+/// A team is an identity a channel can be ABOUT (`subject_kind = "team"`): the deployment registers
+/// it, names it once, and reads it back by its uuid. Who is IN it is an ordinary fact, so there is
+/// no membership door — what these doors promise is the identity and the name, and that a rename
+/// does not move the registration clock.
+#[tokio::test]
+async fn a_team_is_registered_named_and_read_back() {
+    let (base, _dir) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let team = "0190aaaa-0000-7000-8000-000000000055";
+
+    let made: serde_json::Value = client
+        .post(format!("{base}/teams"))
+        .json(&serde_json::json!({
+            "team_id": team, "display_name": "ops", "created_ms": 5u64
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(made["team_id"], serde_json::json!(team));
+    assert_eq!(made["display_name"], serde_json::json!("ops"));
+
+    // Registering again renames; the clock stays at the first statement.
+    let renamed: serde_json::Value = client
+        .post(format!("{base}/teams"))
+        .json(&serde_json::json!({
+            "team_id": team, "display_name": "operations", "created_ms": 99u64
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(renamed["display_name"], serde_json::json!("operations"));
+    assert_eq!(renamed["created_ms"], serde_json::json!(5));
+
+    // A caller that mints nothing gets a uuid back, and the row is in the directory.
+    let minted: serde_json::Value = client
+        .post(format!("{base}/teams"))
+        .json(&serde_json::json!({ "display_name": "night shift" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(
+        minted["team_id"],
+        serde_json::json!("00000000-0000-0000-0000-000000000000")
+    );
+    let all: Vec<serde_json::Value> = client
+        .get(format!("{base}/teams"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 2, "id order, both rows: {all:?}");
+
+    let one: serde_json::Value = client
+        .get(format!("{base}/teams/{team}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(one["display_name"], serde_json::json!("operations"));
+
+    // An unknown uuid is absence; a value that is not a uuid is the caller's bug.
+    let missing = client
+        .get(format!("{base}/teams/0190aaaa-0000-7000-8000-0000000000ff"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 404);
+    let junk = client
+        .get(format!("{base}/teams/not-a-uuid"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(junk.status(), 400);
+}

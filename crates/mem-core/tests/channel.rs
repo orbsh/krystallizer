@@ -956,6 +956,28 @@ fn the_lake_names_every_table_the_store_can_render() {
     }
 }
 
+/// A team is an identity, not a channel: the row makes a uuid a THING a channel can be about
+/// (`subject_kind = "team"`), and who is IN it is an ordinary fact. Registered twice = renamed, and
+/// the first clock stays.
+#[test]
+fn a_team_is_registered_and_read_back_by_its_uuid() {
+    let (_dir, mut store) = open();
+    let team = m(55);
+    store.put_team(team, "ops", 1_000).unwrap();
+    assert_eq!(store.team(team).unwrap().unwrap().display_name, "ops");
+    store.put_team(team, "operations", 9_999).unwrap();
+    let row = store.team(team).unwrap().unwrap();
+    assert_eq!(row.display_name, "operations", "a second put renames");
+    assert!(
+        store.team(m(56)).unwrap().is_none(),
+        "an unregistered uuid is nobody"
+    );
+
+    let all = store.teams().unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].0.team_id, team);
+}
+
 /// A channel states the corpus its facts live in and what it is about. The scope is read off the
 /// ROW (a log has no scope segment, so a scope that arrived only with the read would let one
 /// channel answer from two corpora), the subject has a face of its own, and the close moment is

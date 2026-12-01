@@ -58,6 +58,10 @@ A plugin hung before the request receives a one-dimensional message array. Cover
 
 ## 8. What is not designed yet
 
+- **Teams have an identity and nothing else.** A team is a row (ns 48) with a uuid and a name, and a
+  channel can be about one (`subject_kind = "team"`). Who is IN a team is an ordinary fact, so
+  membership needs no schema of its own — but roles, inheritance, and who may read what are
+  undesigned, and nothing enforces visibility today.
 - **No cross-member conflict resolution.** Facts are immutable and identity is a separate layer (ADR-0029, draft): a merge is an alias edge, identity resolves in three tiers, and `supersedes` exists only as a predicate in the vocabulary. "Two members believe incompatible things" is representable today; adjudicating it is not.
 - **No subscription, no push.** k10r never calls an executor — its only outbound client is embeddings (ADR-0007 as revised). Every trigger is pull-side: the compression verdict at the read, ADR-0009's passive interrupt as the cheap half-step whose judgment belongs to the executor. gravity's field-clock wake (ADR-0016) is armed by the executor after a read and can outlive eviction, but the store does not wake anyone.
 - **No background consolidation.** Dreaming/consolidation and document-to-graph population are explicitly deferred (`PLAN`, Open).

@@ -302,6 +302,10 @@ fn build(
             get(read_one_channel).post(open_channel),
         )
         .route("/channels/{channel_id}/close", post(close_channel))
+        // TEAMS: an identity a channel can be ABOUT (subject_kind = "team"). Who is IN a team is
+        // an ordinary fact, so these are identity doors only — no membership surface here.
+        .route("/teams", post(put_team).get(list_teams))
+        .route("/teams/{team_id}", get(read_one_team))
         .route(
             "/channels/{channel_id}/members",
             post(add_member).get(list_channel_members),
@@ -2998,6 +3002,103 @@ async fn backfill_channels(
         .backfill_channel_scopes(query.scope)
         .map_err(FactError::internal)?;
     Ok(Json(serde_json::json!({ "stamped": stamped })))
+}
+
+/// `POST /teams` — register a team: the row that makes its uuid a THING. The name is the only
+/// thing stated; who is IN the team is an ordinary fact (`member-{uuid} --in_team--> team-{uuid}`),
+/// so membership needs no door of its own here.
+#[derive(Debug, Deserialize)]
+pub struct OpenTeam {
+    /// The name people call it by. Absent or `""` = nobody has named it yet.
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// The caller's own uuid7, when the deployment minted the id elsewhere. Absent = the store
+    /// mints one from the clock.
+    #[serde(default)]
+    pub team_id: Option<String>,
+    #[serde(default)]
+    pub created_ms: Option<u64>,
+}
+
+/// One team row on the wire.
+#[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
+pub struct TeamDto {
+    pub team_id: String,
+    pub display_name: String,
+    pub created_ms: u64,
+}
+
+impl From<(mem_core::channel::TeamKey, mem_core::channel::TeamRow)> for TeamDto {
+    fn from((key, row): (mem_core::channel::TeamKey, mem_core::channel::TeamRow)) -> Self {
+        Self {
+            team_id: key.team_id.to_string(),
+            display_name: row.display_name,
+            created_ms: row.created_ms,
+        }
+    }
+}
+
+async fn put_team(
+    State(state): State<Arc<MemState>>,
+    Json(body): Json<OpenTeam>,
+) -> Result<Json<TeamDto>, FactError> {
+    let now = body.created_ms.unwrap_or_else(crate::now_ms);
+    let team_id = match body.team_id.as_deref() {
+        Some(raw) => raw.parse::<mem_core::Uuid7>().map_err(|_| FactError {
+            error: format!("`{raw}` is not a team id (a uuid)"),
+            status: StatusCode::BAD_REQUEST,
+        })?,
+        None => mem_core::Uuid7::with_millis(now),
+    };
+    let name = body.display_name.clone().unwrap_or_default();
+    let store = state.store.lock().await;
+    // Registering again renames, and the FIRST `created_ms` stays: when a team was registered is a
+    // fact about the past, the same rule a channel's own clock follows.
+    let created_ms = match store.team(team_id).map_err(FactError::internal)? {
+        Some(row) => row.created_ms,
+        None => now,
+    };
+    store
+        .put_team(team_id, &name, created_ms)
+        .map_err(FactError::internal)?;
+    Ok(Json(TeamDto {
+        team_id: team_id.to_string(),
+        display_name: name,
+        created_ms,
+    }))
+}
+
+/// `GET /teams` — the directory, id order. Small by nature: a deployment registers teams, nothing
+/// discovers them in a log.
+async fn list_teams(State(state): State<Arc<MemState>>) -> Result<Json<Vec<TeamDto>>, FactError> {
+    let mut store = state.store.lock().await;
+    let rows = store.teams().map_err(FactError::internal)?;
+    Ok(Json(rows.into_iter().map(TeamDto::from).collect()))
+}
+
+/// `GET /teams/{id}` — one team by its uuid; 404 when nobody registered it.
+async fn read_one_team(
+    State(state): State<Arc<MemState>>,
+    Path(team_raw): Path<String>,
+) -> axum::response::Response {
+    let team_id = match team_raw.parse::<mem_core::Uuid7>() {
+        Ok(team_id) => team_id,
+        Err(_) => {
+            return FactError {
+                error: format!("`{team_raw}` is not a team id (a uuid)"),
+                status: StatusCode::BAD_REQUEST,
+            }
+            .into_response()
+        }
+    };
+    let store = state.store.lock().await;
+    match store.team(team_id) {
+        Ok(Some(row)) => {
+            Json(TeamDto::from((mem_core::channel::TeamKey { team_id }, row))).into_response()
+        }
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => FactError::internal(e).into_response(),
+    }
 }
 
 /// `GET /channels` — every channel row, id order. The set is one per line, so this is a small

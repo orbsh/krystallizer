@@ -29,6 +29,7 @@ One entity class = one ns (OKM rule). Current state:
 | 45  | Channels (the channel as a row: `app_id`, `scene`, `solo`, `created_ms`, `scope`, `subject_kind`/`subject_id`, `closed_ms`; `by_app`/`by_solo`/`by_subject` faces) | Implemented (2026-11-04; corpus + subject + close 2026-12-01) | ADR-0025 |
 | 46  | Memberships (`member → channel`, with `nickname` and `by_member`) | Implemented (2026-11-04) | ADR-0025 |
 | 47  | Run snapshots (an engine's serialised state, opaque to k10r; keyed `[scope][run_id]`) | Implemented (2026-11) | gravity ADR-0011 §7 |
+| 48  | Teams (an identity beside the member's: `display_name` + `created_ms`, keyed by the team id; who is IN it is an ordinary fact) | Implemented (2026-12-01, identity only) | ADR-0025 (the identity rule) |
 | —   | Initialization memory (persona / style) | Declared (ADR-0001) | ADR-0001 |
 
 The graph's read side (LPA, binning, the rendered community) landed with it

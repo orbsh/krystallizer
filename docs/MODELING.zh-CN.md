@@ -28,6 +28,7 @@ memory core 的 schema 集中一处：现有哪些表、key 与 row 形态、声
 | 45  | Channels（频道即一行：`app_id`、`scene`、`solo`、`created_ms`、`scope`、`subject_kind`/`subject_id`、`closed_ms`；`by_app`/`by_solo`/`by_subject` 三张面） | 已实现（2026-11-04；语料+主体+关闭 2026-12-01） | ADR-0025 |
 | 46  | Memberships（`member → channel`，带 `nickname` 与 `by_member`） | 已实现（2026-11-04） | ADR-0025 |
 | 47  | Run 快照（引擎自己序列化的状态，对 k10r 不透明；键 `[scope][run_id]`） | 已实现（2026-11） | gravity ADR-0011 §7 |
+| 48  | Teams（成员身份之外的一种身份：`display_name` + `created_ms`，按 team id 成键；谁在其中是普通事实） | 已实现（2026-12-01，仅身份） | ADR-0025（身份规矩） |
 | —   | 初始化记忆（人设 / 风格） | 已声明（ADR-0001） | ADR-0001 |
 
 图的读侧（LPA、分箱、社区的渲染）已随之落地（2026-10-19/20）；

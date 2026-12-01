@@ -378,6 +378,34 @@ pub mod member_role {
     pub const AGENT: u8 = 1;
 }
 
+/// A TEAM (ns 48): an identity work and channels can be ABOUT, beside the member's.
+///
+/// The row carries the identity and the name, nothing else. Who is IN a team is an ordinary fact
+/// (`member-{uuid} --in_team--> team-{uuid}`), because membership is a relation the graph already
+/// carries and a second relation table would be a second vocabulary for the same statement — the
+/// same rule that keeps a task's dependencies ordinary edges (ADR-0021).
+///
+/// Deliberately thin (2026-12-01): what a team MEANS — roles, inheritance, who may read what — is
+/// undesigned, and a row with a name does not pretend otherwise. The point of the table now is that
+/// a channel can name a team as its subject and the name resolves to something with an identity.
+#[derive(KeyEncode, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+#[ok_ns(48)]
+pub struct TeamKey {
+    pub team_id: Uuid7,
+}
+
+#[derive(DocumentEncode, Clone, PartialEq, Debug)]
+#[ok_ref(TeamKey)]
+#[ok_ns(48)]
+#[ok_name("teams")]
+pub struct TeamRow {
+    /// The name people call it by. Empty = nobody has named it yet (the same "empty means absent"
+    /// rule the checkpoint summary and a membership's nickname follow).
+    pub display_name: String,
+    /// The caller's clock when the team was registered.
+    pub created_ms: u64,
+}
+
 /// The agent's context projection (ADR-0008 §2): checkpoint + increment.
 /// Structural data, NOT a serialized prompt — prompt assembly and
 /// tool-call pruning are Phase 2.5's view layer, not storage's job.
@@ -476,6 +504,7 @@ pub struct ChannelStore {
     members: okm_core::Collection<FjallStore, MemberKey, MemberRow>,
     channels: okm_core::Collection<FjallStore, ChannelKey, ChannelRow>,
     memberships: okm_core::Collection<FjallStore, MembershipKey, MembershipRow>,
+    teams: okm_core::Collection<FjallStore, TeamKey, TeamRow>,
 }
 
 /// Every table this group serves, `(name, identity ns)` — the channel half of
@@ -506,6 +535,10 @@ pub const TABLES: &[(&str, u16)] = &[
         <MembershipRow as Document>::TABLE_NAME,
         crate::export::ns(MembershipRow::NS_PREFIX),
     ),
+    (
+        <TeamRow as Document>::TABLE_NAME,
+        crate::export::ns(TeamRow::NS_PREFIX),
+    ),
 ];
 
 impl ChannelStore {
@@ -530,7 +563,9 @@ impl ChannelStore {
             cursors: <CursorRow as okm_core::Document>::open(store.clone()).map_err(open)?,
             members: <MemberRow as okm_core::Document>::open(store.clone()).map_err(open)?,
             channels: <ChannelRow as okm_core::Document>::open(store.clone()).map_err(open)?,
-            memberships: <MembershipRow as okm_core::Document>::open(store).map_err(open)?,
+            memberships: <MembershipRow as okm_core::Document>::open(store.clone())
+                .map_err(open)?,
+            teams: <TeamRow as okm_core::Document>::open(store).map_err(open)?,
         })
     }
 
@@ -578,6 +613,11 @@ impl ChannelStore {
                 &mut self.memberships.rebased(ns),
                 batches,
             ))
+        } else if table == <TeamRow as Document>::TABLE_NAME {
+            Some(crate::export::land_into(
+                &mut self.teams.rebased(ns),
+                batches,
+            ))
         } else {
             None
         }
@@ -601,6 +641,8 @@ impl ChannelStore {
             Some(crate::export::ns_is_empty_into(
                 &self.memberships.rebased(ns),
             ))
+        } else if table == <TeamRow as Document>::TABLE_NAME {
+            Some(crate::export::ns_is_empty_into(&self.teams.rebased(ns)))
         } else {
             None
         }
@@ -621,6 +663,8 @@ impl ChannelStore {
             Some(crate::export::table_bytes(&mut self.channels))
         } else if name == <MembershipRow as Document>::TABLE_NAME {
             Some(crate::export::table_bytes(&mut self.memberships))
+        } else if name == <TeamRow as Document>::TABLE_NAME {
+            Some(crate::export::table_bytes(&mut self.teams))
         } else {
             None
         }
@@ -1554,6 +1598,45 @@ impl ChannelStore {
         self.members
             .get_row(&MemberKey { member_id })
             .map_err(|e| e.to_string())
+    }
+
+    /// Register (or rename) a team: the row that makes the uuid a THING. Idempotent by key — the
+    /// name is the only thing a caller states, and stating it again is a rename.
+    pub fn put_team(
+        &self,
+        team_id: Uuid7,
+        display_name: &str,
+        created_ms: u64,
+    ) -> Result<(), String> {
+        self.teams
+            .put(
+                &TeamKey { team_id },
+                &TeamRow {
+                    display_name: display_name.to_string(),
+                    created_ms,
+                },
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    /// One team's row, if it was registered.
+    pub fn team(&self, team_id: Uuid7) -> Result<Option<TeamRow>, String> {
+        self.teams
+            .get_row(&TeamKey { team_id })
+            .map_err(|e| e.to_string())
+    }
+
+    /// Every team, in id order — the directory read, and a small answer by nature: a team is
+    /// registered by a deployment, never discovered in a log.
+    pub fn teams(&mut self) -> Result<Vec<(TeamKey, TeamRow)>, String> {
+        let mut out = Vec::new();
+        for key in self.teams.scan_keys(&okm_core::PrefixProbe::empty()) {
+            let key = key.map_err(|e| e.to_string())?;
+            if let Some(row) = self.teams.get_row(&key).map_err(|e| e.to_string())? {
+                out.push((key, row));
+            }
+        }
+        Ok(out)
     }
 
     /// Every member of one channel, in member-id order. The RELATIONSHIP table answers this now:
