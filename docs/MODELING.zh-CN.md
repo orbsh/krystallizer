@@ -576,8 +576,17 @@ pub struct MemberRow { pub display_name: String, pub role: u8 }
     by_since { fields(since) },          // 两个面，各有一个读者
     by_scope_weight { fields(scope, weight) },  // scope 前缀的排序面（PLAN 4a）
 )]
-pub struct Facts { /* scope / since / confidence / weight / 三个计数 / 两个时钟 / 8 槽 recent 环 */ }
+pub struct Facts { /* scope / since / confidence / weight / 三个计数 / 两个时钟 / 8 槽 recent 环 / by / vis */ }
 ```
+
+- **`by` 与 `vis` 是断言的说话人和它的受众**（布局 v4，2026-12-01）。`by` 是成员 id
+  （`Uuid7`，16 字节）或 nil，nil 意思是**部署**在说——恢复、迁移、定时任务，一切不是人在
+  说话的东西。`vis` 只有**一个比特**：`1`（开放）= 同组织同事可见，`0`（私人）= 只有作者。
+  两者都不在 8 元组里：说话人是**请求**的属性，像 checkpoint 的 `ts_ms`，所以一轮只用一个
+  声音说话，元组保持原形。它们都是**热**字段，所以 v4 是**换布局代**而不是兼容追加——热段
+  没有自己的长度，okm 拒绝挂载另一代的 store，新代读之前要先把行重新编码
+  （ADR-0042/0075）。因此既有语料只能重建或经 export/import 回来，不能原地升级；回来之后
+  它的事实没有说话人、是开放的，这正是「无主事实」的含义。
 
 - **边集合自己造键，所以**键里**没有 scope 段。** 但**行上**有一个 `scope`——源端点 scope 的
   冗余副本，写一次不再改——因为面只能用索引里编码的东西做探针，而权重排序是按 scope 问的
