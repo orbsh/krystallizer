@@ -1543,3 +1543,121 @@ async fn joining_again_keeps_the_first_since_and_takes_the_current_name() {
         "they joined once, and it was at the first statement: {lines:?}"
     );
 }
+
+/// The channel row owns the corpus its facts live in. A log has no scope segment, so before the
+/// row carried one, the scope arrived with each read and the same channel could be read against
+/// two corpora — two heads, two answers. Now the row decides, a read that names another corpus is
+/// refused, and a re-open does not retract what the row already says.
+#[tokio::test]
+async fn a_channels_scope_is_the_rows_and_not_the_reads() {
+    let (base, _dir) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let app = "4f1b6c1e-0d3a-5f2b-9c47-6a1d0e5b8c22";
+    let person = "6f1d3d0e-0000-4000-8000-00000000000b";
+    let subject = "0190aaaa-0000-7000-8000-000000000031";
+
+    client
+        .post(format!("{base}/channels/7"))
+        .json(&serde_json::json!({
+            "app_id": app, "scene": "task:ship", "created_ms": 5u64, "solo": 0u8,
+            "scope": 37u64, "subject_kind": "task", "subject_id": subject
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    client
+        .post(format!("{base}/channels/7/members"))
+        .json(&serde_json::json!({
+            "member_id": person, "display_name": "Alice", "role": 0u8, "since_ms": 1u64
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let row: serde_json::Value = client
+        .get(format!("{base}/channels/7"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(row["scope"], serde_json::json!(37));
+    assert_eq!(row["subject_kind"], serde_json::json!("task"));
+    assert_eq!(row["subject_id"], serde_json::json!(subject));
+
+    // No `?scope=`: the row's corpus is what the read uses.
+    let ok = client
+        .get(format!("{base}/channels/7/members/{person}/session"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), 200);
+    // A caller that names a DIFFERENT corpus is a bug, not a second head nobody can tell apart.
+    let other = client
+        .get(format!(
+            "{base}/channels/7/members/{person}/session?scope=41"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other.status(), 400);
+
+    // Closing keeps the first moment.
+    let closed: serde_json::Value = client
+        .post(format!("{base}/channels/7/close"))
+        .json(&serde_json::json!({ "ts_ms": 90u64 }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(closed["closed_ms"], serde_json::json!(90));
+    let again: serde_json::Value = client
+        .post(format!("{base}/channels/7/close"))
+        .json(&serde_json::json!({ "ts_ms": 99u64 }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(again["closed_ms"], serde_json::json!(90));
+
+    // A re-open renames the scene and changes nothing else.
+    client
+        .post(format!("{base}/channels/7"))
+        .json(&serde_json::json!({
+            "app_id": app, "scene": "task:ship:renamed", "created_ms": 5u64
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let renamed: serde_json::Value = client
+        .get(format!("{base}/channels/7"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(renamed["scene"], serde_json::json!("task:ship:renamed"));
+    assert_eq!(
+        renamed["subject_id"],
+        serde_json::json!(subject),
+        "a rename is not a retraction"
+    );
+    assert_eq!(renamed["scope"], serde_json::json!(37));
+    assert_eq!(
+        renamed["closed_ms"],
+        serde_json::json!(90),
+        "nor is it a reopening"
+    );
+}

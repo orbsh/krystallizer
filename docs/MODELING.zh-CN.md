@@ -25,7 +25,7 @@ memory core 的 schema 集中一处：现有哪些表、key 与 row 形态、声
 | 42  | Members（身份层：显示名 + 人或 agent；仅按成员 id 成键），兼作图的用户节点集合 | 已实现（2026-10-20；身份全局化 2026-11-04） | ADR-0009 §1, ADR-0014, ADR-0025 |
 | 43  | 节点向量（嵌入向量搬进自己的表；同一个 `EntityKey`） | 已实现（2026-10-26） | ADR-0019, ADR-0003 |
 | 44  | 任务单（`kind = task` 节点的状态与下一步；同一个 `EntityKey`） | 已实现（2026-10-27） | ADR-0021 |
-| 45  | Channels（频道即一行：`app_id`、`scene`、`solo`、`created_ms`） | 已实现（2026-11-04） | ADR-0025 |
+| 45  | Channels（频道即一行：`app_id`、`scene`、`solo`、`created_ms`、`scope`、`subject_kind`/`subject_id`、`closed_ms`；`by_app`/`by_solo`/`by_subject` 三张面） | 已实现（2026-11-04；语料+主体+关闭 2026-12-01） | ADR-0025 |
 | 46  | Memberships（`member → channel`，带 `nickname` 与 `by_member`） | 已实现（2026-11-04） | ADR-0025 |
 | 47  | Run 快照（引擎自己序列化的状态，对 k10r 不透明；键 `[scope][run_id]`） | 已实现（2026-11） | gravity ADR-0011 §7 |
 | —   | 初始化记忆（人设 / 风格） | 已声明（ADR-0001） | ADR-0001 |

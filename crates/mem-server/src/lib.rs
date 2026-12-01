@@ -296,10 +296,12 @@ fn build(
         // a member's lines are one prefix scan. A caller that only has an id can now ask what it
         // IS instead of inferring it from the log.
         .route("/channels", get(list_channels))
+        .route("/channels/backfill", post(backfill_channels))
         .route(
             "/channels/{channel_id}",
             get(read_one_channel).post(open_channel),
         )
+        .route("/channels/{channel_id}/close", post(close_channel))
         .route(
             "/channels/{channel_id}/members",
             post(add_member).get(list_channel_members),
@@ -803,8 +805,27 @@ async fn fetch_session(
 ) -> Result<Json<SessionDto>, FactError> {
     let member_id = parse_member_id(&member_raw)?;
     let format = parse_format(query.format.as_deref())?;
-    let scope = query.scope.unwrap_or(mem_core::view::DEFAULT_SCOPE);
     let mut channels = state.store.lock().await;
+    // THE ROW DECIDES which corpus this read is about: a channel's log carries no scope segment,
+    // so a scope that arrived only with the read would let one channel answer from two corpora —
+    // two heads, two answers, and no way to tell which one a member saw. A row written before the
+    // column existed (scope 0) still takes the caller's, and a caller that names a DIFFERENT
+    // corpus than the row does is refused rather than silently overruled.
+    let stated = channels
+        .channel(channel_id)
+        .map_err(FactError::internal)?
+        .map(|row| row.scope)
+        .filter(|scope| *scope != 0);
+    let scope = match (stated, query.scope) {
+        (Some(stated), Some(asked)) if stated != asked => {
+            return Err(FactError {
+                error: format!("channel {channel_id} lives in scope {stated}, not {asked}"),
+                status: StatusCode::BAD_REQUEST,
+            });
+        }
+        (Some(stated), _) => stated,
+        (None, asked) => asked.unwrap_or(mem_core::view::DEFAULT_SCOPE),
+    };
     let mut graph = state.graph.lock().await;
     let projection =
         mem_core::view::assemble(&mut channels, &mut graph, channel_id, member_id, scope)?;
@@ -2785,10 +2806,27 @@ pub struct OpenChannel {
     pub scene: String,
     pub created_ms: u64,
     /// 1 = this channel is ONE participant's own line (their conversation), 0 = work that
-    /// several people share. Absent reads as 0: a caller that does not say what it is opening
-    /// is not claiming somebody's line.
+    /// several people share. Absent on a re-open keeps what the row says; absent on a first open
+    /// is 0 (a caller that does not say what it is opening is not claiming somebody's line).
     #[serde(default)]
-    pub solo: u8,
+    pub solo: Option<u8>,
+    /// The corpus this channel's facts live in (see `ChannelRow::scope`). Absent on a RE-open
+    /// keeps what the row already states; absent on a first open is 0 (a row that names no
+    /// corpus), and the read then falls back to the caller's scope.
+    #[serde(default)]
+    pub scope: Option<u64>,
+    /// What the channel is about: `"member"`, `"task"`, `"team"`, or absent for a conversation
+    /// about nothing in particular. Absent keeps the stored subject on a re-open — a caller
+    /// that renames a scene is not retracting what the channel is for.
+    #[serde(default)]
+    pub subject_kind: Option<String>,
+    #[serde(default)]
+    pub subject_id: Option<String>,
+    /// When the channel was closed; absent keeps the stored moment (and 0 means open). Closing
+    /// through the open door is how a deployment imports a finished channel; `POST
+    /// /channels/{id}/close` is the ordinary way and refuses to move an existing stamp.
+    #[serde(default)]
+    pub closed_ms: Option<u64>,
 }
 
 /// An application id is an OIDC `client_id`: a uuid, and on the wire its text, for the same
@@ -2820,6 +2858,14 @@ pub struct ChannelDto {
     pub created_ms: u64,
     /// 1 = one participant's own line, 0 = shared work (see `ChannelRow::solo`).
     pub solo: u8,
+    /// The corpus this channel's facts live in; `0` = a row written before the column existed,
+    /// and the session read then follows whatever the caller names.
+    pub scope: u64,
+    /// What the channel is about (`""` = nothing in particular), and the subject's uuid as text.
+    pub subject_kind: String,
+    pub subject_id: String,
+    /// When it stopped being current; `0` = open.
+    pub closed_ms: u64,
 }
 
 impl From<(u64, mem_core::channel::ChannelRow)> for ChannelDto {
@@ -2830,6 +2876,10 @@ impl From<(u64, mem_core::channel::ChannelRow)> for ChannelDto {
             scene: row.scene,
             created_ms: row.created_ms,
             solo: row.solo,
+            scope: row.scope,
+            subject_kind: row.subject_kind,
+            subject_id: row.subject_id.to_string(),
+            closed_ms: row.closed_ms,
         }
     }
 }
@@ -2841,15 +2891,50 @@ async fn open_channel(
     Path(channel_id): Path<u64>,
     Json(body): Json<OpenChannel>,
 ) -> Result<StatusCode, FactError> {
+    let app_id = parse_app_id(&body.app_id)?;
+    let subject_id = match body.subject_id.as_deref() {
+        Some(raw) => Some(raw.parse::<mem_core::Uuid7>().map_err(|_| FactError {
+            error: format!("`{raw}` is not a subject id (a uuid)"),
+            status: StatusCode::BAD_REQUEST,
+        })?),
+        None => None,
+    };
     let store = state.store.lock().await;
+    // A re-open is a RE-ANNOTATION, so a field the caller does not state keeps what the row
+    // already says: renaming a scene must not retract the channel's corpus, its subject or the
+    // moment it closed. The one field that never moves is `created_ms` — when a channel opened is
+    // a fact about the past, and a re-open is not a second opening.
+    let existing = store.channel(channel_id).map_err(FactError::internal)?;
+    let subject_kind = body
+        .subject_kind
+        .clone()
+        .or_else(|| existing.as_ref().map(|row| row.subject_kind.clone()))
+        .unwrap_or_default();
+    let decl = mem_core::channel::ChannelDecl {
+        app_id,
+        scene: &body.scene,
+        created_ms: existing
+            .as_ref()
+            .map_or(body.created_ms, |row| row.created_ms),
+        solo: body
+            .solo
+            .or_else(|| existing.as_ref().map(|row| row.solo))
+            .unwrap_or(0),
+        scope: body
+            .scope
+            .or_else(|| existing.as_ref().map(|row| row.scope))
+            .unwrap_or(0),
+        subject_kind: &subject_kind,
+        subject_id: subject_id
+            .or_else(|| existing.as_ref().map(|row| row.subject_id))
+            .unwrap_or_default(),
+        closed_ms: body
+            .closed_ms
+            .or_else(|| existing.as_ref().map(|row| row.closed_ms))
+            .unwrap_or(0),
+    };
     store
-        .put_channel(
-            channel_id,
-            parse_app_id(&body.app_id)?,
-            &body.scene,
-            body.created_ms,
-            body.solo,
-        )
+        .put_channel(channel_id, &decl)
         .map_err(FactError::internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -2866,6 +2951,53 @@ async fn read_one_channel(
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => FactError::internal(e).into_response(),
     }
+}
+
+/// Body of `POST /channels/{id}/close`: the caller's clock, or the store's when absent (the same
+/// rule the rest of the channel surface follows — but a close is a record ABOUT a moment, so a
+/// caller that knows it should say it).
+#[derive(Debug, Default, Deserialize)]
+pub struct CloseChannel {
+    #[serde(default)]
+    pub ts_ms: Option<u64>,
+}
+
+/// `POST /channels/{id}/close` — stamp the moment the channel stopped being current. 404 for a
+/// channel nobody opened; an existing stamp is KEPT, because the first close is when the work
+/// ended and a retried call is not a second ending. The answer is the row, not 204: the caller
+/// wants to know which moment stands.
+async fn close_channel(
+    State(state): State<Arc<MemState>>,
+    Path(channel_id): Path<u64>,
+    Json(body): Json<CloseChannel>,
+) -> axum::response::Response {
+    let ts_ms = body.ts_ms.unwrap_or_else(crate::now_ms);
+    let store = state.store.lock().await;
+    match store.close_channel(channel_id, ts_ms) {
+        Ok(Some(row)) => Json(ChannelDto::from((channel_id, row))).into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => FactError::internal(e).into_response(),
+    }
+}
+
+/// Query of `POST /channels/backfill` — the corpus to stamp onto rows that name none.
+#[derive(Debug, Deserialize)]
+pub struct ScopeQuery {
+    pub scope: u64,
+}
+
+/// `POST /channels/backfill?scope=N` — stamp a corpus onto channel rows written before the column
+/// existed (`scope` 0). A WRITE of its own rather than something a read performs on the way past: a
+/// read that rewrote rows would make every replica a writer. Answers `{stamped}`.
+async fn backfill_channels(
+    State(state): State<Arc<MemState>>,
+    Query(query): Query<ScopeQuery>,
+) -> Result<Json<serde_json::Value>, FactError> {
+    let store = state.store.lock().await;
+    let stamped = store
+        .backfill_channel_scopes(query.scope)
+        .map_err(FactError::internal)?;
+    Ok(Json(serde_json::json!({ "stamped": stamped })))
 }
 
 /// `GET /channels` — every channel row, id order. The set is one per line, so this is a small

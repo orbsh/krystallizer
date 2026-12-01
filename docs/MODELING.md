@@ -26,7 +26,7 @@ One entity class = one ns (OKM rule). Current state:
 | 42  | Members (identity: display name + human/agent; keyed by the member id alone), and the graph's user node set | Implemented (2026-10-20; global identity 2026-11-04) | ADR-0009 §1, ADR-0014, ADR-0025 |
 | 43  | Node vectors (the embedding, in its own table; same `EntityKey`) | Implemented (2026-10-26) | ADR-0019, ADR-0003 |
 | 44  | Task sheets (state + next action of a `kind = task` node; same `EntityKey`) | Implemented (2026-10-27) | ADR-0021 |
-| 45  | Channels (the channel as a row: `app_id`, `scene`, `solo`, `created_ms`) | Implemented (2026-11-04) | ADR-0025 |
+| 45  | Channels (the channel as a row: `app_id`, `scene`, `solo`, `created_ms`, `scope`, `subject_kind`/`subject_id`, `closed_ms`; `by_app`/`by_solo`/`by_subject` faces) | Implemented (2026-11-04; corpus + subject + close 2026-12-01) | ADR-0025 |
 | 46  | Memberships (`member → channel`, with `nickname` and `by_member`) | Implemented (2026-11-04) | ADR-0025 |
 | 47  | Run snapshots (an engine's serialised state, opaque to k10r; keyed `[scope][run_id]`) | Implemented (2026-11) | gravity ADR-0011 §7 |
 | —   | Initialization memory (persona / style) | Declared (ADR-0001) | ADR-0001 |

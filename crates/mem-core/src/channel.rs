@@ -31,6 +31,8 @@
 //! time inside that turn, so a prefix scan over `channel_id` returns the
 //! log in conversation order with no sort step (ADR-0024).
 
+use __OkmIndex_ChannelRow_by_subject as BySubject;
+use okm_core::model::index::scan_index_exact;
 use okm_core::parts;
 use okm_core::{Document, DocumentEncode, FjallStore, KeyEncode, Uuid7};
 
@@ -260,6 +262,7 @@ pub struct ChannelKey {
 #[ok_name("channels")]
 #[ok_index(by_app { fields(app_id) })]
 #[ok_index(by_solo { fields(solo) })]
+#[ok_index(by_subject { fields(subject_id) })]
 pub struct ChannelRow {
     /// WHICH APPLICATION owns this channel — the OIDC `client_id` value, not
     /// "which user": `gravity` opens one channel per person and must find exactly
@@ -292,6 +295,45 @@ pub struct ChannelRow {
     /// only thing linking the two and a channel can hold several people. The deployment owns that
     /// invariant; a reader that finds two reads them in id order and says so rather than picking.
     pub solo: u8,
+    /// THE CORPUS this channel's facts live in. A channel's log carries no scope segment (one
+    /// log per channel), so before this column existed the scope arrived with every read and one
+    /// channel could be read against two different memory corpora — two heads, two answers. The
+    /// row is where the corpus is decided, at open, once.
+    ///
+    /// `0` = a row written before the column existed (`#[ok_default]`): the read falls back to the
+    /// caller's scope, and `backfill_channel_scopes` stamps the deployment's number onto such rows.
+    #[ok_default(0)]
+    pub scope: u64,
+    /// WHAT THE CHANNEL IS ABOUT: `""` (nothing in particular), `"member"` (that person's own
+    /// line), `"task"` (work), `"team"`. Free text with a face, like `scene` — a new subject kind
+    /// is a VALUE, not a migration. The kind is for the reader (and the listing's answer); the
+    /// lookup is by `subject_id`, which is globally unique whatever kind it names.
+    #[ok_default(String::new())]
+    pub subject_kind: String,
+    /// The subject's external identity (a member's or a task's uuid). Nil = the channel is about
+    /// nothing in particular, which is the ordinary conversation.
+    #[ok_default(::okm_core::Uuid7::default())]
+    pub subject_id: Uuid7,
+    /// When the channel stopped being current; `0` = open. A clock rather than a state word: the
+    /// only thing a state would add is a second spelling of the same zero, and a channel that was
+    /// closed once keeps that moment (closing again does not move it).
+    #[ok_default(0)]
+    pub closed_ms: u64,
+}
+
+/// What opening a channel states. A struct rather than nine positional arguments: half of them
+/// are u64-or-uuid, so a swapped pair would compile and mean something else.
+#[derive(Clone, Copy, Debug)]
+pub struct ChannelDecl<'a> {
+    pub app_id: Uuid7,
+    pub scene: &'a str,
+    pub created_ms: u64,
+    pub solo: u8,
+    /// The corpus its facts live in (see [`ChannelRow::scope`]).
+    pub scope: u64,
+    pub subject_kind: &'a str,
+    pub subject_id: Uuid7,
+    pub closed_ms: u64,
 }
 
 /// The OTHER half of the many-to-many (ns 46): `member → channel`.
@@ -1260,25 +1302,93 @@ impl ChannelStore {
     /// Open (or re-annotate) a channel: the row that makes the id a THING. Idempotent by key —
     /// the scene is the application's label, so writing it twice with a new scene is a rename,
     /// not a second channel.
-    pub fn put_channel(
-        &self,
-        channel_id: u64,
-        app_id: Uuid7,
-        scene: &str,
-        created_ms: u64,
-        solo: u8,
-    ) -> Result<(), String> {
+    pub fn put_channel(&self, channel_id: u64, decl: &ChannelDecl<'_>) -> Result<(), String> {
         self.channels
             .put(
                 &ChannelKey { channel_id },
                 &ChannelRow {
-                    app_id,
-                    scene: scene.to_string(),
-                    created_ms,
-                    solo,
+                    app_id: decl.app_id,
+                    scene: decl.scene.to_string(),
+                    created_ms: decl.created_ms,
+                    solo: decl.solo,
+                    scope: decl.scope,
+                    subject_kind: decl.subject_kind.to_string(),
+                    subject_id: decl.subject_id,
+                    closed_ms: decl.closed_ms,
                 },
             )
             .map_err(|e| e.to_string())
+    }
+
+    /// The channel about a subject, if one was opened: the `by_subject` face answers the key, and
+    /// the row says what it is. A uuid names one thing whatever kind it belongs to, so no kind
+    /// rides the probe; the caller reads the kind off the row. Two channels about the same subject
+    /// are answered in id order — the store does not decide which is "the" one.
+    pub fn channel_of_subject(
+        &self,
+        subject_id: Uuid7,
+    ) -> Result<Option<(u64, ChannelRow)>, String> {
+        if subject_id == Uuid7::default() {
+            return Ok(None);
+        }
+        let entries = scan_index_exact::<_, BySubject>(
+            self.channels.store(),
+            ChannelRow::NS_PREFIX,
+            subject_id.as_bytes(),
+        )
+        .map_err(|e| e.to_string())?;
+        let Some((_, key)) = entries.into_iter().next() else {
+            return Ok(None);
+        };
+        let channel_id = key.decoded.channel_id;
+        match self.channel(channel_id)? {
+            Some(row) => Ok(Some((channel_id, row))),
+            None => Ok(None),
+        }
+    }
+
+    /// Close a channel: the moment it stopped being current. Idempotent in the sense that matters —
+    /// a second close does not move the clock, because the first one is when the work ended.
+    pub fn close_channel(&self, channel_id: u64, ts_ms: u64) -> Result<Option<ChannelRow>, String> {
+        let Some(mut row) = self.channel(channel_id)? else {
+            return Ok(None);
+        };
+        if row.closed_ms != 0 {
+            return Ok(Some(row));
+        }
+        row.closed_ms = ts_ms;
+        self.channels
+            .put(&ChannelKey { channel_id }, &row)
+            .map_err(|e| e.to_string())?;
+        Ok(Some(row))
+    }
+
+    /// Stamp a corpus onto rows written before the column existed. A channel's log has no scope
+    /// segment, so the sweep reads the row table (one per line, small by nature) and stops at the
+    /// rows that already state one. Answers how many it stamped.
+    pub fn backfill_channel_scopes(&self, scope: u64) -> Result<usize, String> {
+        let mut stamped = 0usize;
+        // Keys first, then the writes: a key scan borrows the collection the loop writes to.
+        let ids: Vec<u64> = self
+            .channels
+            .scan_keys(&okm_core::PrefixProbe::empty())
+            .map(|key| key.map(|key| key.channel_id))
+            .collect::<okm_core::error::Result<Vec<_>>>()
+            .map_err(|e| e.to_string())?;
+        for channel_id in ids {
+            let Some(mut row) = self.channel(channel_id)? else {
+                continue;
+            };
+            if row.scope != 0 {
+                continue;
+            }
+            row.scope = scope;
+            self.channels
+                .put(&ChannelKey { channel_id }, &row)
+                .map_err(|e| e.to_string())?;
+            stamped += 1;
+        }
+        Ok(stamped)
     }
 
     /// One channel's row, if it was opened.

@@ -820,14 +820,50 @@ fn a_channel_is_a_row_and_membership_reads_both_ways() {
     let (_dir, mut store) = open();
 
     store
-        .put_channel(7, m(9), "private", 1_700_000_000_000, 1)
+        .put_channel(
+            7,
+            &mem_core::channel::ChannelDecl {
+                app_id: m(9),
+                scene: "private",
+                created_ms: 1_700_000_000_000,
+                solo: 1,
+                scope: 37,
+                subject_kind: "member",
+                subject_id: m(1),
+                closed_ms: 0,
+            },
+        )
         .unwrap();
     store
-        .put_channel(9, m(10), "group:ops", 1_700_000_000_100, 0)
+        .put_channel(
+            9,
+            &mem_core::channel::ChannelDecl {
+                app_id: m(10),
+                scene: "group:ops",
+                created_ms: 1_700_000_000_100,
+                solo: 0,
+                scope: 37,
+                subject_kind: "",
+                subject_id: Default::default(),
+                closed_ms: 0,
+            },
+        )
         .unwrap();
     // Re-opening with a new scene is a RENAME, not a second channel.
     store
-        .put_channel(7, m(9), "private:master", 1_700_000_000_200, 0)
+        .put_channel(
+            7,
+            &mem_core::channel::ChannelDecl {
+                app_id: m(9),
+                scene: "private:master",
+                created_ms: 1_700_000_000_200,
+                solo: 0,
+                scope: 37,
+                subject_kind: "member",
+                subject_id: m(1),
+                closed_ms: 0,
+            },
+        )
         .unwrap();
 
     // One member in two channels: the fan-out a person with several lines has.
@@ -918,4 +954,62 @@ fn the_lake_names_every_table_the_store_can_render() {
             "`{name}` is a table this service renders and the lake does not publish; published: {published:?}"
         );
     }
+}
+
+/// A channel states the corpus its facts live in and what it is about. The scope is read off the
+/// ROW (a log has no scope segment, so a scope that arrived only with the read would let one
+/// channel answer from two corpora), the subject has a face of its own, and the close moment is
+/// written once.
+#[test]
+fn a_channel_states_its_corpus_and_its_subject() {
+    let (_dir, store) = open();
+    let task = m(77);
+    let decl =
+        |scope: u64, kind: &'static str, subject: mem_core::Uuid7| mem_core::channel::ChannelDecl {
+            app_id: m(9),
+            scene: "task:ship",
+            created_ms: 10,
+            solo: 0,
+            scope,
+            subject_kind: kind,
+            subject_id: subject,
+            closed_ms: 0,
+        };
+    store.put_channel(5, &decl(37, "task", task)).unwrap();
+
+    let (id, row) = store
+        .channel_of_subject(task)
+        .unwrap()
+        .expect("the face answers the subject");
+    assert_eq!(id, 5);
+    assert_eq!(row.scope, 37);
+    assert_eq!(row.subject_kind, "task");
+    assert!(
+        store
+            .channel_of_subject(mem_core::Uuid7::default())
+            .unwrap()
+            .is_none(),
+        "the nil uuid is not a subject"
+    );
+
+    // Closing keeps the FIRST moment: a retried close is not a second ending.
+    assert_eq!(store.close_channel(5, 50).unwrap().unwrap().closed_ms, 50);
+    assert_eq!(store.close_channel(5, 99).unwrap().unwrap().closed_ms, 50);
+    assert!(
+        store.close_channel(6, 50).unwrap().is_none(),
+        "nobody opened it"
+    );
+
+    // A row written before the column existed is stamped once, and only that row.
+    store
+        .put_channel(8, &decl(0, "", mem_core::Uuid7::default()))
+        .unwrap();
+    assert_eq!(store.backfill_channel_scopes(41).unwrap(), 1);
+    assert_eq!(
+        store.channel(5).unwrap().unwrap().scope,
+        37,
+        "already stated"
+    );
+    assert_eq!(store.channel(8).unwrap().unwrap().scope, 41);
+    assert_eq!(store.backfill_channel_scopes(41).unwrap(), 0);
 }

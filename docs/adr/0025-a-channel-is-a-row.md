@@ -5,7 +5,9 @@
 **Status:** Accepted (2026-11-04). Sections 2–4 are implemented: `channels` ns 45 with
 `app_id`, `members` ns 42 keyed by the member id alone, `memberships` ns 46 with
 `by_member`, and the four doors. The `apps` table is **withdrawn** (2026-12-01):
-nothing ever read its `name`, and ns 43 is `node_vectors`' address.
+nothing ever read its `name`, and ns 43 is `node_vectors`' address. The row also
+carries its corpus, its subject and its close (`scope`, `subject_kind`,
+`subject_id`, `closed_ms`, 2026-12-01) — see "The corpus belongs to the row".
 **Date:** 2026-11-04
 
 ## Context
@@ -28,7 +30,8 @@ had no shape for it.
 
 ## Decision
 
-**1. A channel is a row** (`channels`, ns 45): `[channel_id]` → `{ app_id, scene, created_ms, solo }`.
+**1. A channel is a row** (`channels`, ns 45): `[channel_id]` →
+`{ app_id, scene, created_ms, solo, scope, subject_kind, subject_id, closed_ms }`.
 
 - `app_id` answers *which application owns this channel* — the OIDC `client_id`, as the `Uuid7`
   it is. It is a filter VALUE on the row, not a reference into a registered application: the
@@ -85,6 +88,44 @@ The store does not enforce one solo row per person: a membership is the only lin
 and a channel can hold many people, so a store cannot state the invariant without inventing an
 owner. The deployment owns it. A reader that finds two gets them in id order and says so rather
 than picking — the same rule as two members with one name.
+
+## The corpus belongs to the row: `scope`
+
+A channel's log carries no scope segment — one log per channel, keyed by channel id alone — so the
+memory corpus a read used was whatever the READER named: `GET /channels/{c}/members/{m}/session?scope=`.
+Two deployments reading one store, or one caller passing the wrong number, produced two heads for
+one channel, and nothing in the store could say which one a member had actually seen.
+
+`scope` on the row answers it once, at open. The session read takes the corpus from the row and
+REFUSES a query that names a different one (400, both numbers in the message): silently overruling
+the caller would serve a read from a corpus it did not ask for, which is the bug this column
+removes. `0` means "written before the column existed"; such a row still follows the caller's
+number, and `POST /channels/backfill?scope=N` is the write that stamps it. A re-open keeps the
+first `created_ms`: when a channel opened is a fact about the past.
+
+## What the channel is about: `subject_kind` / `subject_id`
+
+A channel is a conversation ABOUT something, and until the row said what, every application worked
+it out from the scene string. The pair names it: `subject_kind` is free text (`"task"`, `"member"`,
+`"team"`, `""` for nothing in particular — a closed enum here would make every new kind a
+migration, exactly as it would for `scene`), and `subject_id` is the subject's uuid.
+
+The lookup is the `by_subject` face over `subject_id` alone: a uuid names one thing whatever its
+kind, so `channel_of_subject(uuid)` needs no kind in the probe, and "all channels about tasks" is a
+small scan rather than a second face. Which is the rule a task's identity already follows: anything
+named from OUTSIDE the store gets a uuid identity, never a node id or a sequence number.
+
+`solo` and a `member` subject are not the same statement, and both stay: `solo` is about the
+PARTICIPATION (one person's own line), the subject is about the TOPIC. A person's line opened by
+gravity states both.
+
+## Closing is a clock: `closed_ms`
+
+A channel stops being current when the work ends, and a "temporary channel" is one nobody reads
+again — not a second table. `closed_ms` (0 = open) records the moment, and `POST /channels/{id}/close`
+writes it once: a second close returns the stored moment rather than moving it, because the first
+close is when the work ended and a retried call is not a second ending. Closing does not seal the
+log: history stays readable, which is the point of keeping it.
 
 ## Why not a junction
 
@@ -147,3 +188,8 @@ This ADR is the terminal state. The changes it records:
    filter reads `app_id` on the channel row itself — and it shared ns 43 with `node_vectors`,
    which okm refuses at attach (one ns, one table). `app_id` stays a `Uuid7` value on the row,
    with no directory behind it.
+9. **The row carries its corpus, its subject and its close** (2026-12-01): the session read took
+   the corpus from the caller (`?scope=`), so one channel could answer from two heads; `scene` was
+   the only statement of what a channel was about; and "this channel is over" had nowhere to live.
+   `scope`, `subject_kind`/`subject_id` and `closed_ms` are the terminal shape, and the read now
+   follows the row.
