@@ -59,7 +59,7 @@ community id），但**维护**那个结构从来不是消费方的活儿。所�
 | `POST /channels/{c}` / `GET /channels/{c}` | `ChannelStore::put_channel`（正文 `{app_id, scene, created_ms, solo?, scope?, subject_kind?, subject_id?, closed_ms?}`；按 id 幂等，调用方没说的字段保留行上的原值——`created_ms` 例外，它永不移动）/ `ChannelStore::channel`（那一行，不存在 = 404） | channels (45) | 已落（2026-11-04；语料+主体 2026-12-01） |
 | `POST /channels/{c}/close` | `ChannelStore::close_channel`（正文 `{ts_ms?}`；只写一次——第二次关闭返回已存的时刻；没人开过的频道 = 404） | channels (45) | 已落（2026-12-01） |
 | `POST /channels/backfill?scope=` | `ChannelStore::backfill_channel_scopes`（把语料补写进这一列出现之前写的行；答 `{stamped}`） | channels (45) | 已落（2026-12-01） |
-| `GET /channels?app=&solo=` | `ChannelStore::channels_of_app`（按行上的 `app_id` 等值，可再按 `solo` 过滤） | channels (45) | 已落（2026-11-04） |
+| `GET /channels?app=&solo=&subject=` | `ChannelStore::channels_of_app`（按行上的 `app_id` 等值）、`channels()`（扫描）、或 `channels_of_subject`（`by_subject` 面：「哪个频道是关于这个任务/人/团队的」）——同一个列表形状，`solo` 在其上过滤 | channels (45) | 已落（2026-11-04；主体探针 2026-12-01） |
 | `POST /channels/{c}/members` / `GET /channels/{c}/members` | `ChannelStore::join`（身份行 + 关系行，一个批）/ `ChannelStore::members`（`memberships` 上的前缀扫描） | members (42) + memberships (46) | 已落（2026-11-04） |
 | `GET /members/{m}/channels?app=&solo=` | `ChannelStore::channels_of(member)`——`by_member` 前导面，再按频道行自己的过滤 | memberships (46) + channels (45) | 已落（2026-11-04） |
 | `GET /members?name=` / `GET /members/{m}` | `ChannelStore::members_named`（精确匹配；不带 name = `all_members`）/ `ChannelStore::member`（未知 id = 404） | members (42) | 已落（2026-11-04） |

@@ -3010,30 +3010,46 @@ pub struct AppFilter {
     /// shared ones). Absent means both. The read that exists because of it: "which of this
     /// person's channels is their conversation", asked instead of guessed from list order.
     pub solo: Option<u8>,
+    /// `?subject=<uuid>` — the channels ABOUT that thing (a task, a member, a team). Answering from
+    /// the `by_subject` face rather than the scan, because "which channel is about this task" is the
+    /// question a subject exists to make answerable; the rest of the filters still apply on top.
+    pub subject: Option<String>,
 }
 
 async fn list_channels(
     State(state): State<Arc<MemState>>,
     Query(filter): Query<AppFilter>,
-) -> axum::response::Response {
+) -> Result<Json<Vec<ChannelDto>>, FactError> {
     let mut store = state.store.lock().await;
-    let rows = match filter.app.as_deref() {
-        Some(raw) => match raw.parse::<mem_core::Uuid7>() {
-            Ok(app_id) => store.channels_of_app(app_id),
-            Err(_) => Err(format!("`{raw}` is not an app id (a uuid)")),
-        },
-        None => store.channels(),
+    // A subject probe goes to the face; everything else is the row scan (or the app face). Both
+    // answer one shape, because "the channels about X" is still a listing — one entry per channel,
+    // in id order, with the caller's other filters on top. A value that is not a uuid is the
+    // CALLER's mistake (400), never a store failure: a typo must not read as "the store is down".
+    let rows = match (filter.subject.as_deref(), filter.app.as_deref()) {
+        (Some(raw), _) => {
+            let subject = raw.parse::<mem_core::Uuid7>().map_err(|_| FactError {
+                error: format!("`{raw}` is not a subject id (a uuid)"),
+                status: StatusCode::BAD_REQUEST,
+            })?;
+            store
+                .channels_of_subject(subject)
+                .map_err(FactError::internal)?
+        }
+        (None, Some(raw)) => {
+            let app_id = raw.parse::<mem_core::Uuid7>().map_err(|_| FactError {
+                error: format!("`{raw}` is not an app id (a uuid)"),
+                status: StatusCode::BAD_REQUEST,
+            })?;
+            store.channels_of_app(app_id).map_err(FactError::internal)?
+        }
+        (None, None) => store.channels().map_err(FactError::internal)?,
     };
-    match rows {
-        Ok(rows) => Json(
-            rows.into_iter()
-                .filter(|(_, row)| filter.solo.is_none_or(|want| row.solo == want))
-                .map(|(key, row)| ChannelDto::from((key.channel_id, row)))
-                .collect::<Vec<_>>(),
-        )
-        .into_response(),
-        Err(e) => FactError::internal(e).into_response(),
-    }
+    Ok(Json(
+        rows.into_iter()
+            .filter(|(_, row)| filter.solo.is_none_or(|want| row.solo == want))
+            .map(|(key, row)| ChannelDto::from((key.channel_id, row)))
+            .collect::<Vec<_>>(),
+    ))
 }
 
 /// `POST /channels/{id}/members` — register a member AND their membership in one commit (the

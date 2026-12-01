@@ -977,18 +977,19 @@ fn a_channel_states_its_corpus_and_its_subject() {
         };
     store.put_channel(5, &decl(37, "task", task)).unwrap();
 
-    let (id, row) = store
-        .channel_of_subject(task)
+    let (key, row) = store
+        .channels_of_subject(task)
         .unwrap()
+        .pop()
         .expect("the face answers the subject");
-    assert_eq!(id, 5);
+    assert_eq!(key.channel_id, 5);
     assert_eq!(row.scope, 37);
     assert_eq!(row.subject_kind, "task");
     assert!(
         store
-            .channel_of_subject(mem_core::Uuid7::default())
+            .channels_of_subject(mem_core::Uuid7::default())
             .unwrap()
-            .is_none(),
+            .is_empty(),
         "the nil uuid is not a subject"
     );
 

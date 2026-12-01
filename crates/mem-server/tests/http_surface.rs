@@ -1590,6 +1590,36 @@ async fn a_channels_scope_is_the_rows_and_not_the_reads() {
     assert_eq!(row["subject_kind"], serde_json::json!("task"));
     assert_eq!(row["subject_id"], serde_json::json!(subject));
 
+    // The subject is a DOOR, not just a column: "which channel is about this" is one probe on the
+    // face, and an unknown subject is an empty listing rather than an error.
+    let about: serde_json::Value = client
+        .get(format!("{base}/channels?subject={subject}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(about.as_array().map(Vec::len), Some(1), "{about}");
+    assert_eq!(about[0]["channel_id"], serde_json::json!(7));
+    let nobody: serde_json::Value = client
+        .get(format!(
+            "{base}/channels?subject=0190aaaa-0000-7000-8000-0000000000ff"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(nobody.as_array().map(Vec::len), Some(0), "{nobody}");
+    let junk = client
+        .get(format!("{base}/channels?subject=not-a-uuid"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(junk.status(), 400);
+
     // No `?scope=`: the row's corpus is what the read uses.
     let ok = client
         .get(format!("{base}/channels/7/members/{person}/session"))

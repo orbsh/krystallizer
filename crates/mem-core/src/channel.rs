@@ -1320,16 +1320,16 @@ impl ChannelStore {
             .map_err(|e| e.to_string())
     }
 
-    /// The channel about a subject, if one was opened: the `by_subject` face answers the key, and
-    /// the row says what it is. A uuid names one thing whatever kind it belongs to, so no kind
-    /// rides the probe; the caller reads the kind off the row. Two channels about the same subject
-    /// are answered in id order — the store does not decide which is "the" one.
-    pub fn channel_of_subject(
+    /// The channels about a subject: the `by_subject` face answers the keys, and the rows say what
+    /// they are. A uuid names one thing whatever kind it belongs to, so no kind rides the probe.
+    /// Two channels about the same subject both come back, in id order — the store does not decide
+    /// which is "the" one, the same rule as two members with one name.
+    pub fn channels_of_subject(
         &self,
         subject_id: Uuid7,
-    ) -> Result<Option<(u64, ChannelRow)>, String> {
+    ) -> Result<Vec<(ChannelKey, ChannelRow)>, String> {
         if subject_id == Uuid7::default() {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let entries = scan_index_exact::<_, BySubject>(
             self.channels.store(),
@@ -1337,14 +1337,14 @@ impl ChannelStore {
             subject_id.as_bytes(),
         )
         .map_err(|e| e.to_string())?;
-        let Some((_, key)) = entries.into_iter().next() else {
-            return Ok(None);
-        };
-        let channel_id = key.decoded.channel_id;
-        match self.channel(channel_id)? {
-            Some(row) => Ok(Some((channel_id, row))),
-            None => Ok(None),
+        let mut out = Vec::with_capacity(entries.len());
+        for (_, key) in entries {
+            let key = key.decoded;
+            if let Some(row) = self.channel(key.channel_id)? {
+                out.push((key, row));
+            }
         }
+        Ok(out)
     }
 
     /// Close a channel: the moment it stopped being current. Idempotent in the sense that matters —
