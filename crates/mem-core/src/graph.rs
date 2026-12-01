@@ -1315,7 +1315,9 @@ impl GraphStore {
     /// per-call handle stays cheap (the vocabularies load on first probe, ids
     /// only grow).
     fn facts(&self) -> Graph<FjallStore, Facts> {
-        Graph::new(self.store.clone())
+        // Built over the declaration's own ns; the ATTACH (okm ADR-0074) happens once, where the
+        // store is opened, so a per-call handle stays cheap and infallible.
+        Graph::with_ns(self.store.clone(), Facts::NS)
     }
 
     /// The same namespace's clusters (okm ADR-0066). A cluster lives in the
@@ -3261,22 +3263,31 @@ impl GraphStore {
             repointed += 1;
         }
         fragment.delete_node(loser_ref);
+        // ONE batch: the graph replacement and k10r's own two rows. Two commits left a window —
+        // the edges moved and the loser's row survived, a name no edge reaches that the next
+        // write of that name would adopt (a merge that quietly comes apart). okm's carrier is
+        // engine-agnostic and `commit_batch` here is fjall's cross-keyspace batch, so one commit
+        // is one WAL write: the whole merge lands or none of it.
+        let mut batch = Batch::default();
         facts
-            .replace(fragment)
+            .replace_fragment_into(&mut batch, fragment)
             .map_err(|e| IngestError::Storage(e.to_string()))?;
-
-        // k10r's own rows for the loser: the entity and its vector. Nothing
-        // cascades, and nothing else refers to them.
         let key = EntityKey {
             scope,
             node_id: loser,
         };
         self.entities
-            .purge(&key)
+            .purge_into(&mut batch, &key)
             .map_err(|e| IngestError::Storage(e.to_string()))?;
         self.vectors
-            .purge(&key)
+            .purge_into(&mut batch, &key)
             .map_err(|e| IngestError::Storage(e.to_string()))?;
+        self.entities
+            .commit_batch(&batch)
+            .map_err(|e| IngestError::Storage(e.to_string()))?;
+        // The retrieval table is DERIVED state, and this write retires a vector: a landing on
+        // the folded name would otherwise outlive the merge until the next ingest rebuilt it.
+        self.tables.forget(scope);
         Ok(MergeReport {
             survivor,
             repointed,
@@ -3289,10 +3300,10 @@ impl GraphStore {
     /// move onto it — payloads and all (okm `repoint`).
     ///
     /// The caller decides WHICH edges change hands; that is judgement, and it stays
-    /// with whoever proposed the split. Everything else is mechanical: the row
-    /// lands first (its own batch), the graph batch second, so a failure between
-    /// them leaves an isolated entity rather than an edge pointing at a node with
-    /// no row.
+    /// with whoever proposed the split. Everything else is mechanical, and it is ONE
+    /// batch: the new entity's row (with its sheet and vector) and the graph change
+    /// land together, so a refusal inside the loop leaves nothing behind and a crash
+    /// cannot separate an edge from the node it names.
     ///
     /// Nothing is recorded about the split — no ledger, no alias. The shape that is
     /// is the shape; the old cut was unreasonable by definition, or it would not
@@ -3357,10 +3368,6 @@ impl GraphStore {
                 .save_with_prev_into(&mut batch, &key, &vector, None)
                 .map_err(|e| IngestError::Storage(e.to_string()))?;
         }
-        self.store
-            .commit_batch(&batch)
-            .map_err(|e| IngestError::Storage(e.to_string()))?;
-        self.tables.forget(scope);
 
         let mut facts = self.facts();
         let mut fragment = Fragment::<Facts>::new([]);
@@ -3413,9 +3420,17 @@ impl GraphStore {
             fragment.repoint(from, to);
             repointed += 1;
         }
+        // One batch, like the merge: the new entity's row (and its sheet and vector) and the
+        // edges that move onto it land together. Before, the row committed alone — a refusal
+        // later in this loop left an entity nobody links to, and a crash left the reverse (an
+        // edge naming a node with no row).
         facts
-            .replace(fragment)
+            .replace_fragment_into(&mut batch, fragment)
             .map_err(|e| IngestError::Storage(e.to_string()))?;
+        self.store
+            .commit_batch(&batch)
+            .map_err(|e| IngestError::Storage(e.to_string()))?;
+        self.tables.forget(scope);
         Ok(SplitReport {
             node,
             created,

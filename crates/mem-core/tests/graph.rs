@@ -1531,9 +1531,60 @@ fn an_identical_assertion_lands_once() {
     );
 }
 
+/// A merge removes the loser's row AND its vector, in the same batch as the edge move.
+///
+/// The vector is the half that used to be able to outlive: committed after the graph batch, a
+/// crash between them left a name with no edges to it (invisible to the graph, still adopted by
+/// the next write of that name) or a vector with no row. One commit leaves no such state to
+/// observe — what this pins is that both halves are gone and the name is free again.
+#[test]
+fn a_merge_leaves_no_landing_on_the_name_it_removed() {
+    let Some(engine) = local_embedder() else {
+        return;
+    };
+    let dir = tempdir().unwrap();
+    let mut graph = GraphStore::open(dir.path()).unwrap().with_embedder(engine);
+    link(
+        &mut graph,
+        r#"["alice","person",{},"KNOWS",{},"bob","person",{}]"#,
+    );
+    link(
+        &mut graph,
+        r#"["carol","person",{},"KNOWS",{},"bob","person",{}]"#,
+    );
+    let (alice, _) = graph.entity_by_name(1, "alice").unwrap().unwrap();
+    let (carol, _) = graph.entity_by_name(1, "carol").unwrap().unwrap();
+    assert_eq!(
+        graph.retrieve(1, "alice", 1).unwrap()[0].node_id,
+        alice,
+        "the name lands before the merge"
+    );
+
+    graph.merge(1, alice, carol).unwrap();
+    assert!(
+        graph
+            .retrieve(1, "alice", 5)
+            .unwrap()
+            .iter()
+            .all(|seed| seed.node_id != alice),
+        "the removed name does not land any more — its vector is gone with its row"
+    );
+
+    // And the name is FREE: saying it again is a new identity, not the ghost of the folded one.
+    link(
+        &mut graph,
+        r#"["alice","person",{},"KNOWS",{},"dave","person",{}]"#,
+    );
+    let (fresh, _) = graph.entity_by_name(1, "alice").unwrap().unwrap();
+    assert_ne!(
+        fresh, alice,
+        "a merged-away name is a new identity when somebody says it again"
+    );
+}
+
 /// A merge folds one entity into another: the edges move onto the survivor WITH
 /// their payloads, an edge between the pair collapses, a duplicate dies, and the
-/// loser's row goes — one graph batch plus the loser's own documents.
+/// loser's row goes — all of it in ONE batch (k10r's rows ride okm's replacement).
 #[test]
 fn a_merge_moves_edges_carries_payloads_and_drops_duplicates() {
     let dir = tempdir().unwrap();
