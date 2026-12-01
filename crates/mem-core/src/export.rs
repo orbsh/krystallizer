@@ -14,58 +14,35 @@
 use okm_core::{Collection, Document, FjallStore, KeyEncode};
 use okm_lake::snapshot::parquet_io;
 
-use crate::channel::{CheckpointRow, CursorRow, MemberRow, MessageRow};
-use crate::code::CodeRow;
-use crate::graph::{EntityRow, Facts};
-use crate::log::LogRow;
+use crate::graph::Facts;
 
-/// The ns a table declares, read off its prefix — so a dispatcher keyed by name
-/// never restates a number the row already owns.
+/// The ns a table declares, as an IDENTITY — read off its prefix and masked.
+///
+/// `#[ok_ns]` numbers the table; `NS_PREFIX` is the ADDRESS and carries the
+/// layout generation in its high bit (okm ADR-0075 §2), so `NS_PREFIX` alone is
+/// the identity only while the layout version is even. A dispatcher keyed by
+/// name wants the identity: it is what a mapping, a comparison and
+/// `Collection::rebased` speak. The mask is the one place that rule is applied.
 pub const fn ns(prefix: &[u8]) -> u16 {
-    u16::from_be_bytes([prefix[0], prefix[1]])
+    u16::from_be_bytes([prefix[0], prefix[1]]) & okm_core::model::document::IDENTITY_MASK
 }
 
-/// Every table this service serves, `(name, ns)`, each taken from the row that
-/// declares it. This IS the catalog the export ships: one row per table, no
-/// second vocabulary to keep in step.
-pub const CATALOG: &[(&str, u16)] = &[
-    (
-        <MessageRow as Document>::TABLE_NAME,
-        ns(MessageRow::NS_PREFIX),
-    ),
-    (
-        <CheckpointRow as Document>::TABLE_NAME,
-        ns(CheckpointRow::NS_PREFIX),
-    ),
-    (
-        <CursorRow as Document>::TABLE_NAME,
-        ns(CursorRow::NS_PREFIX),
-    ),
-    (
-        <MemberRow as Document>::TABLE_NAME,
-        ns(MemberRow::NS_PREFIX),
-    ),
-    (<CodeRow as Document>::TABLE_NAME, ns(CodeRow::NS_PREFIX)),
-    (
-        <EntityRow as Document>::TABLE_NAME,
-        ns(EntityRow::NS_PREFIX),
-    ),
-    (<Facts as Document>::TABLE_NAME, ns(Facts::NS_PREFIX)),
-    (<LogRow as Document>::TABLE_NAME, ns(LogRow::NS_PREFIX)),
-    // THE RELATION TABLES ARE PART OF THE STATE, not a private index of it: without `channels` and
-    // `memberships` a restored store has the messages and nobody who said them — the members list of
-    // a channel reads empty, which is exactly how this was found (`scripts/lake-s3-rehearsal.sh`,
-    // 2026-11-21). `ChannelStore::tables` always listed them; this catalog is what the publisher
-    // walks, and the two had drifted.
-    (
-        <crate::channel::ChannelRow as Document>::TABLE_NAME,
-        ns(crate::channel::ChannelRow::NS_PREFIX),
-    ),
-    (
-        <crate::channel::MembershipRow as Document>::TABLE_NAME,
-        ns(crate::channel::MembershipRow::NS_PREFIX),
-    ),
-];
+/// Every table this service serves, `(name, identity ns)`, taken from the three
+/// groups that serve them — one row per table, no second vocabulary to keep in
+/// step.
+///
+/// The groups are the registry: a table added to a store joins that store's
+/// `TABLES`, and this catalog follows. A table that is declared but absent here
+/// is invisible to the publisher and the restore, which is how the relation
+/// tables and the graph's side tables were missed (ADR-0026).
+pub fn catalog() -> Vec<(&'static str, u16)> {
+    [
+        crate::channel::TABLES,
+        crate::log::TABLES,
+        crate::graph::TABLES,
+    ]
+    .concat()
+}
 
 /// The derived reduce tables (ADR-0034 §5). A reduce is not a row, so it is not
 /// a table's file; it is named beside the table it belongs to.
@@ -75,10 +52,10 @@ pub const CODE_REDUCES: &str = "code__reduces";
 /// The table's name for an ns, from the catalog — what the graph's edge export
 /// needs to write `(table, key)` endpoints.
 pub fn name_of(ns: u16) -> Option<String> {
-    CATALOG
-        .iter()
+    catalog()
+        .into_iter()
         .find(|(_, n)| *n == ns)
-        .map(|(name, _)| (*name).to_string())
+        .map(|(name, _)| name.to_string())
 }
 
 /// A filename-safe UTC stamp (`20261022T143012Z`) for the bundle's name: the
@@ -432,7 +409,7 @@ fn endpoint_columns(
 /// is not a lake table — it is the edge set's name, not one of its files.
 pub fn lake_table_names() -> Vec<String> {
     let mut names = Vec::new();
-    for &(name, _) in CATALOG {
+    for (name, _) in catalog() {
         if name == <Facts as Document>::TABLE_NAME {
             for (src, dst) in EDGE_PAIRS {
                 names.push(edge_table_name(src, dst));

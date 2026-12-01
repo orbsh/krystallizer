@@ -419,6 +419,36 @@ pub struct ChannelStore {
     memberships: okm_core::Collection<FjallStore, MembershipKey, MembershipRow>,
 }
 
+/// Every table this group serves, `(name, identity ns)` — the channel half of
+/// the export catalog. A table joins this list in the same pass its declaration
+/// lands; `export::catalog()` is the union of the three groups.
+pub const TABLES: &[(&str, u16)] = &[
+    (
+        <MessageRow as Document>::TABLE_NAME,
+        crate::export::ns(MessageRow::NS_PREFIX),
+    ),
+    (
+        <CheckpointRow as Document>::TABLE_NAME,
+        crate::export::ns(CheckpointRow::NS_PREFIX),
+    ),
+    (
+        <CursorRow as Document>::TABLE_NAME,
+        crate::export::ns(CursorRow::NS_PREFIX),
+    ),
+    (
+        <MemberRow as Document>::TABLE_NAME,
+        crate::export::ns(MemberRow::NS_PREFIX),
+    ),
+    (
+        <ChannelRow as Document>::TABLE_NAME,
+        crate::export::ns(ChannelRow::NS_PREFIX),
+    ),
+    (
+        <MembershipRow as Document>::TABLE_NAME,
+        crate::export::ns(MembershipRow::NS_PREFIX),
+    ),
+];
+
 impl ChannelStore {
     /// Open (or create) this group's keyspace at `path` and attach the
     /// channel tables — the standalone form (tests, single-table tools).
@@ -448,32 +478,7 @@ impl ChannelStore {
     /// This group's tables, `(name, ns)` — each name from the row that declares
     /// it, so the catalog cannot drift from the tables it names.
     pub fn tables(&self) -> Vec<(&'static str, u16)> {
-        vec![
-            (
-                <MessageRow as Document>::TABLE_NAME,
-                crate::export::ns(MessageRow::NS_PREFIX),
-            ),
-            (
-                <CheckpointRow as Document>::TABLE_NAME,
-                crate::export::ns(CheckpointRow::NS_PREFIX),
-            ),
-            (
-                <CursorRow as Document>::TABLE_NAME,
-                crate::export::ns(CursorRow::NS_PREFIX),
-            ),
-            (
-                <MemberRow as Document>::TABLE_NAME,
-                crate::export::ns(MemberRow::NS_PREFIX),
-            ),
-            (
-                <ChannelRow as Document>::TABLE_NAME,
-                crate::export::ns(ChannelRow::NS_PREFIX),
-            ),
-            (
-                <MembershipRow as Document>::TABLE_NAME,
-                crate::export::ns(MembershipRow::NS_PREFIX),
-            ),
-        ]
+        TABLES.to_vec()
     }
 
     /// Land one table's rows at `ns` — the restore's per-table door (ADR-0026).

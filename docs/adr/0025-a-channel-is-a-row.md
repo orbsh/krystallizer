@@ -2,9 +2,10 @@
 
 > **Languages:** [English](0025-a-channel-is-a-row.md) (primary) · [中文](0025-a-channel-is-a-row.zh-CN.md)
 
-**Status:** Accepted (2026-11-04). All four sections are implemented: `apps` ns 43,
-`channels` ns 45 with `app_id`, `members` ns 42 keyed by the member id alone, `memberships`
-ns 46 with `by_member`, and the four doors.
+**Status:** Accepted (2026-11-04). Sections 2–4 are implemented: `channels` ns 45 with
+`app_id`, `members` ns 42 keyed by the member id alone, `memberships` ns 46 with
+`by_member`, and the four doors. The `apps` table is **withdrawn** (2026-12-01):
+nothing ever read its `name`, and ns 43 is `node_vectors`' address.
 **Date:** 2026-11-04
 
 ## Context
@@ -27,12 +28,14 @@ had no shape for it.
 
 ## Decision
 
-**1. A channel is a row** (`channels`, ns 45): `[channel_id]` → `{ app_id, scene, created_ms }`.
+**1. A channel is a row** (`channels`, ns 45): `[channel_id]` → `{ app_id, scene, created_ms, solo }`.
 
 - `app_id` answers *which application owns this channel* — the OIDC `client_id`, as the `Uuid7`
-  it is, pointing at the `apps` table (ns 43: `[app_id]` → `{ name, created_ms }`). Written by
-  the deployment and never relabelled, because it is a filter key: the "exactly one" invariant
-  is checked against it. Free text cannot serve — `"gravity"` in two spellings would be two
+  it is. It is a filter VALUE on the row, not a reference into a registered application: the
+  directory table that was meant to hold names (`apps`, ns 43) is withdrawn (2026-12-01),
+  because nothing read it and ns 43 is `node_vectors`' address.
+  It is written by the deployment and never relabelled, because it is a filter key: the "exactly one"
+  invariant is checked against it. Free text cannot serve — `"gravity"` in two spellings would be two
   applications.
 - `scene` answers *what the channel is for*, in the writer's own words (`private`,
   `group:ops`). Free text on purpose. A closed enum would make every new scene a migration.
@@ -140,3 +143,7 @@ This ADR is the terminal state. The changes it records:
    right — `{ nickname, since_ms }` plus a `by_member` face over its key — which is what made the
    mirror unnecessary. The graph followed: a member node is `member-{uuid}`, no longer
    `member-{channel}-{uuid}`.
+8. **The app table is withdrawn** (2026-12-01): item 6's `apps` table had no reader — the
+   filter reads `app_id` on the channel row itself — and it shared ns 43 with `node_vectors`,
+   which okm refuses at attach (one ns, one table). `app_id` stays a `Uuid7` value on the row,
+   with no directory behind it.

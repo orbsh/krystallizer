@@ -16,21 +16,25 @@ memory core 的 schema 集中一处：现有哪些表、key 与 row 形态、声
 |-----|-------------------|--------------------------|----------|
 | 33  | Channel 消息日志   | 已实现（最小切片，2026-10-09；轮次轴已落） | ADR-0008, ADR-0024 |
 | 34  | Checkpoint（channel 的指针 → 摘要 + 人设快照；指针带轮次，ADR-0024）| 已实现（最小切片，2026-10-09；轮次轴已落） | ADR-0008, ADR-0024 |
-| 35  | Code（交付的脚本） | 已实现（bring-up 切片，2026-10-15） | gravity ADR-0001/0003 |
-| —   | Tasks / task_links DAG | 已声明（ADR-0001——第三个接口面；与事实同图） | ADR-0001, ADR-0002 |
-| 36  | 实体（事实图），含 skill（`kind = skill`） | 已实现（2026-10-17；skill 2026-10-26） | ADR-0010、ADR-0015 |
+| 35  | Code（交付的脚本；单子键 `[scope][code_id][rev]`） | 已实现（bring-up 切片，2026-10-15；修订 2026-10-31） | gravity ADR-0001/0003, ADR-0023 |
+| 36  | 实体（事实图），含 skill（`kind = skill`）、task（`kind = task`）与 code 顶点（`kind = code`） | 已实现（2026-10-17；skill 2026-10-26；task 2026-10-27；code 顶点 2026-10-31） | ADR-0010、ADR-0015、ADR-0021、ADR-0023 |
 | 37  | 事实（事实图边）   | 已实现（2026-10-17）      | ADR-0010 |
-| 38  | 社区序号（发号用，每 scope 一行） | 已实现（2026-10-20） | ADR-0010 |
+| —   | 社区序号（ns 38） | 已撤除（2026-11）：社区是 okm 的顶点簇，编号由 store 分配，k10r 不再持有发号器 | ADR-0010, okm ADR-0066/0068 |
 | 39  | 读游标（channel 的指针；仅多方） | 已实现（2026-10-20） | ADR-0008 §2 |
 | 41  | 结构化日志（诊断用；内部，无门） | 已实装（2026-10-20） | ADR-0011 |
-| 42  | Channel 成员（身份层：显示名 + 人或 agent），兼作图的用户节点集合 | 已实现（2026-10-20；图参与 2026-10-21） | ADR-0009 §1, ADR-0014 |
+| 42  | Members（身份层：显示名 + 人或 agent；仅按成员 id 成键），兼作图的用户节点集合 | 已实现（2026-10-20；身份全局化 2026-11-04） | ADR-0009 §1, ADR-0014, ADR-0025 |
 | 43  | 节点向量（嵌入向量搬进自己的表；同一个 `EntityKey`） | 已实现（2026-10-26） | ADR-0019, ADR-0003 |
 | 44  | 任务单（`kind = task` 节点的状态与下一步；同一个 `EntityKey`） | 已实现（2026-10-27） | ADR-0021 |
+| 45  | Channels（频道即一行：`app_id`、`scene`、`solo`、`created_ms`） | 已实现（2026-11-04） | ADR-0025 |
+| 46  | Memberships（`member → channel`，带 `nickname` 与 `by_member`） | 已实现（2026-11-04） | ADR-0025 |
+| 47  | Run 快照（引擎自己序列化的状态，对 k10r 不透明；键 `[scope][run_id]`） | 已实现（2026-11） | gravity ADR-0011 §7 |
 | —   | 初始化记忆（人设 / 风格） | 已声明（ADR-0001） | ADR-0001 |
 
-图的读侧（LPA、分箱、社区的渲染）已随之落地（2026-10-19/20）；会话日志缺的几块、
-任务、以及 scope 级 Top-K 需要的 `[scope][weight][edge_id]` 投影表，属后续阶段；
-上表标 `已声明` 的行是 ADR 承诺，非运行代码。
+图的读侧（LPA、分箱、社区的渲染）已随之落地（2026-10-19/20）；
+scope 级 Top-K 需要的 `[scope][weight][edge_id]` 投影表随需要它的读路径落地。
+标 `已撤除` 的行是从前的表、号不再复用；标 `已声明` 的行是 ADR 承诺，非运行代码。
+曾在 ns 43 计划的 `apps` 表已撤除：`app_id` 是 `channels` 行上的过滤值，
+ns 43 是 `node_vectors` 的地址（ADR-0025）。
 
 ## 记忆种类（谁发起）
 
@@ -189,7 +193,7 @@ pub struct MessageKey {
 | `open_checkpoint(channel, pointer, head)` | 在切分点上放下**空摘要**的节点（正在压的标记），带着冻结的头部 edge id；读仍由它下面那个节点作答 |
 | `complete_checkpoint(channel, summary)` | 把摘要填进最新的未完成节点——门唯一的 checkpoint 写 |
 | `append_checkpoint(channel, pointer, summary, head)` | 裸的一次性写（测试、回填）——门不调它 |
-| `channel::member_node(channel, member)` | 成员事实所挂的图节点名——`member-{channel}-{member}`，是规则不是表（改名不动任何事实） |
+| `channel::member_node(member)` | 成员事实所挂的图节点名——`member-{uuid}`，是规则不是表（改名不动任何事实） |
 | `note_read(channel, member, read_at)` / `read_at` | 盖 / 读读时钟（游标行是多方形才有的；不存位置） |
 
 `view::assemble(channels, graph, channel, member, scope)` 返回
@@ -513,34 +517,35 @@ experience    = 不是 prop：节点的关联事实（权重 + 衰减，ADR-0005
 
 这是 k10r 唯一**不**自己声明的节点集合：`MemberRow`（ns 42，
 `crates/mem-core/src/channel.rs`）是 ADR-0009 §1 放在 channel 侧的身份层——
-`[channel_id][member_id]` → 显示名 + 人或 agent。ADR-0014 让它成为图的参与者，
-而不是一条代理行：
+**每人一行，只按成员 id 成键**（ADR-0025 §2）：显示名 + 人或 agent。频道属于
+`memberships` 表，不在这条键里。ADR-0014 让它成为图的参与者，而不是一条代理行：
 
 ```rust
 #[derive(KeyEncode, ...)]
 #[ok_ns(42)]
-pub struct MemberKey { pub channel_id: u64, pub member_id: u64 }
+pub struct MemberKey { pub member_id: Uuid7 }
 
 #[derive(DocumentEncode, ...)]
 #[ok_ref(MemberKey)]
 #[ok_ns(42)]
+#[ok_index(by_name { fields(display_name) })]
 pub struct MemberRow { pub display_name: String, pub role: u8 }
 ```
 
 - **封闭类型**：user 只有一种、声明一次，于是 collection 就是类型标记，行上不需要
   `kind_id`。实体保持开放 kind 形态，因为它们的 kind 在摄入时才到达；人只能被登记，
   不能被"发现"。
-- **键不需要任何改动就成了一条引用**：`[42][len][channel_id][member_id]` 与其他端点
+- **键不需要任何改动就成了一条引用**：`[42][len][member_id 16B]` 与其他端点
   一样自描述。边声明的 `#[ok_nodes(EntityRow, MemberRow)]` 里多一个类型名，其余一字
   不动——成员集枚举与 ns 清单由这些表生成。
-- **没有面，也没有向量。** 读它的只有点查（键）和某个 channel 的全部成员（主键前缀
-  扫）；另起一条声明面不会有自己的扫描方。而完全没有向量——又在另一个
-  collection，且（ADR-0019 落地后）连副行也没有——用户永远不是落点种子：检索落在知识上，
-  永不落在人身上。
-- **引用语法是 `member-{channel}-{member}`**，当元组的类型是保留 token `user` 时由
+- **一条有用的面，没有向量。** `by_name` 回答「谁叫这个名字」（精确匹配：名字用来
+  介绍一个人，id 用来称呼他）；一个 channel 的成员是 `memberships` 的前缀扫描，不是
+  这张表的。完全没有向量，用户永远不是落点种子：检索落在知识上，永不落在人身上。
+- **引用语法是 `member-{uuid}`**，当元组的类型是保留 token `user` 时由
   `ingest` 解析（ADR-0004 的开放词汇表，`literal` 之后的第二个保留 token）。这个字符
   串是 wire，永不作为名字存储，所以改名挪不动任何事实。未登记的成员让这条事实失败
-  ——什么都不创建。
+  ——什么都不创建。成员事实所挂的图节点名同样是 `member-{uuid}`
+  （`channel::member_node`）。
 - **这一行是跨 keyspace 读的**：members 在 `channel` keyspace，事实在 `memory`。
   经 channel 句柄做一次点查没问题；但一条事实的批永不跨这两个 keyspace（okm 的
   `commit_batch` 只往它被调用的那个句柄里写）。
@@ -590,7 +595,7 @@ pub struct Facts { /* scope / since / confidence / weight / 三个计数 / 两�
 
 `ingest(scope, fact)` 解一条 8 元组并跑 ADR-0010 §1 的步骤 1–2：端点按它的类型槽解析
 ——普通类型走 `entity_by_name`（不存在则新建，并分配它的种类）；保留 token `user` 则是
-把 `member-{channel}-{member}` **解析**成 ns 42 的 `NodeRef`（ADR-0014：什么都不创建，
+把 `member-{uuid}` **解析**成 ns 42 的 `NodeRef`（ADR-0014：什么都不创建，
 未登记的成员让这条事实失败）。随后关系要么挂一条新边，要么
 撞上一条已有的边。两条规则，按这个顺序（ADR-0020）：
 

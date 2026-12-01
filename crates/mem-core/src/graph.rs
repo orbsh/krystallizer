@@ -570,10 +570,21 @@ fn member_from_pkey(pkey: &[u8]) -> Option<Uuid7> {
     Some(Uuid7::from_bytes(pkey.try_into().ok()?))
 }
 
+/// A node ref's ns as an IDENTITY.
+///
+/// A ref carries the table's ADDRESS, whose first byte holds the layout
+/// generation in its high bit (okm ADR-0075 §2), while `#[ok_ns]` numbers are
+/// identities. Every comparison between the two goes through here: the tables
+/// whose layout version is odd are stamped and the even ones are not, so an
+/// unmasked compare works for some tables and silently fails for others.
+fn ns_identity(ns: u16) -> u16 {
+    ns & okm_core::model::document::IDENTITY_MASK
+}
+
 /// An entity node id out of a ref, or `None` for any other collection — the
 /// guard every reader needs before decoding a pkey as an `EntityKey`.
 fn entity_node_of(node: &NodeRef) -> Option<u64> {
-    if node.ns_id() != ENTITY_NS {
+    if ns_identity(node.ns_id()) != ENTITY_NS {
         return None;
     }
     Some(EntityKey::decode(&node.pkey).node_id)
@@ -1125,6 +1136,42 @@ impl ScopeTables {
     }
 }
 
+/// Every table this graph serves, `(name, identity ns)` — the graph half of the
+/// export catalog.
+///
+/// The side tables are here for the same reason the relation tables are in the
+/// channel half: they are STATE, not a private index. A restore that carries
+/// `entities` and `facts` but not the vectors lands a corpus retrieval cannot
+/// see; one without `task_sheets` lands tasks with no state; one without `runs`
+/// loses every suspended turn. `facts` stays LAST so a restore lands the nodes
+/// its edges point at first.
+pub const TABLES: &[(&str, u16)] = &[
+    (
+        <EntityRow as Document>::TABLE_NAME,
+        crate::export::ns(EntityRow::NS_PREFIX),
+    ),
+    (
+        <NodeVector as Document>::TABLE_NAME,
+        crate::export::ns(NodeVector::NS_PREFIX),
+    ),
+    (
+        <crate::tasks::TaskSheet as Document>::TABLE_NAME,
+        crate::export::ns(<crate::tasks::TaskSheet as Document>::NS_PREFIX),
+    ),
+    (
+        <crate::runs::RunRow as Document>::TABLE_NAME,
+        crate::export::ns(<crate::runs::RunRow as Document>::NS_PREFIX),
+    ),
+    (
+        <crate::code::CodeRow as Document>::TABLE_NAME,
+        crate::export::ns(<crate::code::CodeRow as Document>::NS_PREFIX),
+    ),
+    (
+        <Facts as Document>::TABLE_NAME,
+        crate::export::ns(Facts::NS_PREFIX),
+    ),
+];
+
 /// The graph's tables, attached to one already-open store handle (the
 /// `memory` keyspace: different entity class, different ns, one tree — the
 /// same rule flat memory and the code store follow).
@@ -1470,16 +1517,7 @@ impl GraphStore {
 
     /// This graph's tables, `(name, ns)` — the names from the declarations.
     pub fn tables(&self) -> Vec<(&'static str, u16)> {
-        vec![
-            (
-                <EntityRow as Document>::TABLE_NAME,
-                crate::export::ns(EntityRow::NS_PREFIX),
-            ),
-            (
-                <Facts as Document>::TABLE_NAME,
-                crate::export::ns(Facts::NS_PREFIX),
-            ),
-        ]
+        TABLES.to_vec()
     }
 
     /// Export one table by NAME as Parquet (ADR-0007's backup boundary).
@@ -1503,6 +1541,12 @@ impl GraphStore {
     ) -> Option<Result<usize, String>> {
         let out = if table == <EntityRow as Document>::TABLE_NAME {
             crate::export::land_into(&mut self.entities.rebased(ns), batches)
+        } else if table == <NodeVector as Document>::TABLE_NAME {
+            crate::export::land_into(&mut self.vectors.rebased(ns), batches)
+        } else if table == <TaskSheet as Document>::TABLE_NAME {
+            crate::export::land_into(&mut self.sheets.rebased(ns), batches)
+        } else if table == <crate::runs::RunRow as Document>::TABLE_NAME {
+            crate::export::land_into(&mut self.runs.rebased(ns), batches)
         } else if table == <Facts as Document>::TABLE_NAME {
             let mut graph = self.facts().rebased(ns);
             let mut rows = 0usize;
@@ -1532,6 +1576,12 @@ impl GraphStore {
     pub fn ns_is_empty(&self, table: &str, ns: u16) -> Option<Result<bool, String>> {
         if table == <EntityRow as Document>::TABLE_NAME {
             Some(crate::export::ns_is_empty_into(&self.entities.rebased(ns)))
+        } else if table == <NodeVector as Document>::TABLE_NAME {
+            Some(crate::export::ns_is_empty_into(&self.vectors.rebased(ns)))
+        } else if table == <TaskSheet as Document>::TABLE_NAME {
+            Some(crate::export::ns_is_empty_into(&self.sheets.rebased(ns)))
+        } else if table == <crate::runs::RunRow as Document>::TABLE_NAME {
+            Some(crate::export::ns_is_empty_into(&self.runs.rebased(ns)))
         } else if table == <Facts as Document>::TABLE_NAME {
             // The edges share the node table's ns, so "no edge" is asked of the
             // graph itself: a restore that found edges there would fold two
@@ -1555,6 +1605,17 @@ impl GraphStore {
     pub fn export(&mut self, name: &str) -> Option<Result<crate::export::Export, String>> {
         if name == <EntityRow as Document>::TABLE_NAME {
             Some(crate::export::table_bytes(&mut self.entities))
+        } else if name == <NodeVector as Document>::TABLE_NAME {
+            // The vectors are a table of the corpus, not an index: a restore that
+            // skips them lands nodes retrieval cannot see (ADR-0019, ADR-0026).
+            Some(crate::export::table_bytes(&mut self.vectors))
+        } else if name == <TaskSheet as Document>::TABLE_NAME {
+            // A task's STATE. The vertex alone is not the task (ADR-0021).
+            Some(crate::export::table_bytes(&mut self.sheets))
+        } else if name == <crate::runs::RunRow as Document>::TABLE_NAME {
+            // A suspended turn's opaque state; k10r stores the bytes and never
+            // reads them (gravity ADR-0011 §7).
+            Some(crate::export::table_bytes(&mut self.runs))
         } else if let Some((src, dst)) = crate::export::edge_pair_of(name) {
             // One edge table per endpoint pair (ADR-0027): the pair's rows, with
             // the endpoints decoded into that vertex table's key columns, so a
@@ -2360,7 +2421,7 @@ impl GraphStore {
     /// A MEMBER ref is always live: a person's identity is the uuid, so a missing
     /// display name is a missing name, not a missing person.
     fn resolve_live(&mut self, node: &NodeRef) -> Result<(ResolvedNode, bool), IngestError> {
-        if node.ns_id() == MEMBER_NS {
+        if ns_identity(node.ns_id()) == MEMBER_NS {
             let member = member_from_pkey(&node.pkey).unwrap_or(Uuid7::from_bytes([0u8; 16]));
             // An unregistered member is absence (the ref still names the
             // person); a store that cannot answer is not, and it propagates.

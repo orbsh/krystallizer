@@ -102,7 +102,7 @@ fn the_service_assembly_serves_every_group() {
 /// ns themselves (`[scope 8B][code_id 8B]` = 16 vs `[scope 8B][node_id 8B]` = 16).
 #[test]
 fn the_memory_keyspace_tables_declare_different_ns() {
-    let ns_of = |prefix: &[u8]| u16::from_be_bytes(prefix[0..2].try_into().unwrap());
+    let ns_of = mem_core::export::ns;
     assert_eq!(ns_of(CodeRow::NS_PREFIX), 35);
     assert_eq!(ns_of(EntityRow::NS_PREFIX), mem_core::ENTITY_NS);
     assert_eq!(

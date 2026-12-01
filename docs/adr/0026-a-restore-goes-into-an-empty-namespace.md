@@ -30,7 +30,7 @@ The edge set arrives as one table per endpoint pair (ADR-0027), and the plan's o
 
 The reduce tables (a log's `seq` watermark, a code sheet's id watermark) are not addressable on their own: they ride their parent table's ns and are skipped when the parent is. A restore without them hands out ids the restored rows already carry.
 
-The plan is `export::CATALOG`, and it has to name EVERY table the service renders — `channels` and `memberships` included. They were missing from it while the channel group still listed them, so a restored store had the messages and nobody who had said them (the members list of a channel read empty). A missing table is silent by nature, so the catalog is asserted against `ChannelStore::tables` by a test, not by trust.
+The plan is `export::catalog()`, the union of each store group's own `TABLES`, and it has to name EVERY table the service renders — `channels` and `memberships` included, and the graph's side tables (`node_vectors`, `task_sheets`, `runs`) beside them. The relation tables were missing while the channel group still listed them, so a restored store had the messages and nobody who had said them (the members list of a channel read empty); the graph's side tables were missing in the same way, so a restored corpus retrieved nothing and its tasks had no state. A missing table is silent by nature, so a test asserts that every catalogued table is exportable, restorable and empty-checkable through the group that serves it, and that one ns carries one table.
 
 ## 4. Where the door is
 

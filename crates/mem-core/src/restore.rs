@@ -84,7 +84,7 @@ pub fn plan(
     mapping: Option<&BTreeMap<String, u16>>,
 ) -> Result<Vec<Entry>, String> {
     let mut plan: Vec<Entry> = Vec::new();
-    for &(table, declared_ns) in export::CATALOG {
+    for (table, declared_ns) in export::catalog() {
         if let Some(map) = mapping {
             if !map.contains_key(table) {
                 continue;

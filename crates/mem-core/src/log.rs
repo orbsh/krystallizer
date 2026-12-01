@@ -146,6 +146,12 @@ pub type LogEntry = (LogKey, BTreeMap<String, Variant>);
 /// the table never becomes a second storage problem.
 pub const DEFAULT_MAX_ROWS: usize = 10_000;
 
+/// Every table this store serves — the log half of the export catalog.
+pub const TABLES: &[(&str, u16)] = &[(
+    <LogRow as Document>::TABLE_NAME,
+    crate::export::ns(LogRow::NS_PREFIX),
+)];
+
 /// Assembly point: the log table on a store handle.
 ///
 /// Lives in `crate::KEYSPACE_CHANNEL` — its write shape is the log's (append,
@@ -362,10 +368,7 @@ impl LogStore {
 
     /// This store's table, `(name, ns)` — the name from the row declaration.
     pub fn tables(&self) -> Vec<(&'static str, u16)> {
-        vec![(
-            <LogRow as Document>::TABLE_NAME,
-            crate::export::ns(LogRow::NS_PREFIX),
-        )]
+        TABLES.to_vec()
     }
 
     /// Land the table (or its `seq` watermark) at `ns` — the restore's door

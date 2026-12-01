@@ -17,23 +17,27 @@ One entity class = one ns (OKM rule). Current state:
 |-----|---------------|-------------------------|----------|
 | 33  | Channel messages | Implemented (minimal slice, 2026-10-09; turn axis landed) | ADR-0008, ADR-0024 |
 | 34  | Checkpoint (channel pointer → summary + persona snapshot; the pointer names a turn, ADR-0024) | Implemented (minimal slice, 2026-10-09; turn axis landed) | ADR-0008, ADR-0024 |
-| 35  | Code (delivered scripts) | Implemented (bring-up slice, 2026-10-15) | gravity ADR-0001/0003 |
-| —   | Tasks / task_links DAG | Declared (ADR-0001 — the third interface surface; same graph as the facts) | ADR-0001, ADR-0002 |
-| 36  | Entities (fact graph), including skills (`kind = skill`) | Implemented (2026-10-17; skills 2026-10-26) | ADR-0010, ADR-0015 |
+| 35  | Code (delivered scripts; sheet keyed `[scope][code_id][rev]`) | Implemented (bring-up slice, 2026-10-15; revisions 2026-10-31) | gravity ADR-0001/0003, ADR-0023 |
+| 36  | Entities (fact graph), including skills (`kind = skill`), tasks (`kind = task`) and code vertices (`kind = code`) | Implemented (2026-10-17; skills 2026-10-26; tasks 2026-10-27; code vertices 2026-10-31) | ADR-0010, ADR-0015, ADR-0021, ADR-0023 |
 | 37  | Facts (fact graph edges) | Implemented (2026-10-17) | ADR-0010 |
-| 38  | Community sequence (the id issuer, one row per scope) | Implemented (2026-10-20) | ADR-0010 |
+| —   | Community sequence (ns 38) | Withdrawn (2026-11): a community is an okm cluster of vertices, whose id the store allocates — k10r keeps no issuer | ADR-0010, okm ADR-0066/0068 |
 | 39  | Read cursor (a channel pointer; multi-party only) | Implemented (2026-10-20) | ADR-0008 §2 |
 | 41  | Structured log (diagnostics; internal, no door) | Implemented (2026-10-20) | ADR-0011 |
-| 42  | Channel members (identity: display name + human/agent), and the graph's user node set | Implemented (2026-10-20; graph participation 2026-10-21) | ADR-0009 §1, ADR-0014 |
+| 42  | Members (identity: display name + human/agent; keyed by the member id alone), and the graph's user node set | Implemented (2026-10-20; global identity 2026-11-04) | ADR-0009 §1, ADR-0014, ADR-0025 |
 | 43  | Node vectors (the embedding, in its own table; same `EntityKey`) | Implemented (2026-10-26) | ADR-0019, ADR-0003 |
 | 44  | Task sheets (state + next action of a `kind = task` node; same `EntityKey`) | Implemented (2026-10-27) | ADR-0021 |
+| 45  | Channels (the channel as a row: `app_id`, `scene`, `solo`, `created_ms`) | Implemented (2026-11-04) | ADR-0025 |
+| 46  | Memberships (`member → channel`, with `nickname` and `by_member`) | Implemented (2026-11-04) | ADR-0025 |
+| 47  | Run snapshots (an engine's serialised state, opaque to k10r; keyed `[scope][run_id]`) | Implemented (2026-11) | gravity ADR-0011 §7 |
 | —   | Initialization memory (persona / style) | Declared (ADR-0001) | ADR-0001 |
 
 The graph's read side (LPA, binning, the rendered community) landed with it
-(2026-10-19/20); the session log's missing slices, the tasks, and the
-scope-wide Top-K's `[scope][weight][edge_id]` projection table land in later
-phases; a row above marked `Declared` is an ADR commitment rather than
-working code.
+(2026-10-19/20); the scope-wide Top-K's `[scope][weight][edge_id]` projection
+table lands with the read that needs it. A row marked `Withdrawn` is a former
+table whose number is not spent again; a row marked `Declared` is an ADR
+commitment rather than working code. The `apps` table once planned at ns 43 is
+withdrawn: `app_id` is a filter value on `channels`, and ns 43 is
+`node_vectors`' address (ADR-0025).
 
 ## Memory kinds (who initiates)
 
@@ -226,7 +230,7 @@ pub struct MessageKey {
 | `open_checkpoint(channel, pointer, head)` | put the EMPTY-summary node at the split (the "compressing" marker) carrying the frozen head edge ids; the read keeps answering from the node below |
 | `complete_checkpoint(channel, summary)` | fill the newest open node — the only checkpoint write a door makes |
 | `append_checkpoint(channel, pointer, summary, head)` | raw single-shot write (tests, backfill) — the door does NOT call it |
-| `channel::member_node(channel, member)` | the graph node name a member's facts hang on — `member-{channel}-{member}`, a rule not a table (a rename moves no fact) |
+| `channel::member_node(member)` | the graph node name a member's facts hang on — `member-{uuid}`, a rule not a table (a rename moves no fact) |
 | `note_read(channel, member, read_at)` / `read_at` | stamp / read the read clock (a cursor row is the multi-party shape's; no position is stored) |
 
 `view::assemble(channels, graph, channel, member, scope)` returns
@@ -629,37 +633,41 @@ experience    = NOT a prop: the node's incident facts (weight + decay, ADR-0005)
 
 The one node collection k10r does NOT declare itself: `MemberRow` (ns 42,
 `crates/mem-core/src/channel.rs`) is the identity layer ADR-0009 §1 put on the
-channel side — `[channel_id][member_id]` → display name + human/agent. ADR-0014
-makes it a graph participant rather than a proxy row:
+channel side — one row per PERSON, keyed by the member id alone (ADR-0025 §2):
+display name + human/agent. The channel belongs to the `memberships` table, not
+to this key. ADR-0014 makes the collection a graph participant rather than a
+proxy row:
 
 ```rust
 #[derive(KeyEncode, ...)]
 #[ok_ns(42)]
-pub struct MemberKey { pub channel_id: u64, pub member_id: u64 }
+pub struct MemberKey { pub member_id: Uuid7 }
 
 #[derive(DocumentEncode, ...)]
 #[ok_ref(MemberKey)]
 #[ok_ns(42)]
+#[ok_index(by_name { fields(display_name) })]
 pub struct MemberRow { pub display_name: String, pub role: u8 }
 ```
 
 - **CLOSED type**: "user" is one type, declared once, so the collection is the
   type marker and the row needs no `kind_id`. Entities keep the open-kind shape
   because their kinds arrive at ingest; people are registered, not discovered.
-- **The key needs no change to become a ref**: `[42][len][channel_id][member_id]`
-  is a self-describing endpoint like any other. One type name joins the edge's
+- **The key needs no change to become a ref**: `[42][len][member_id 16B]` is a
+  self-describing endpoint like any other. One type name joins the edge's
   `#[ok_nodes(EntityRow, MemberRow)]` and nothing else in the declaration moves:
   the member-set enum and its ns list are generated from those tables.
-- **No faces, no vector.** The only readers are a point read (the key) and one
-  channel's members (a primary-key prefix scan); a declared face would have no
-  scanner of its own. And with no vector at all — a different collection, and (once
-  ADR-0019 lands) no side row either — a user is never a landing seed: retrieval lands
-  on knowledge, never on people.
-- **The reference syntax is `member-{channel}-{member}`**, parsed by `ingest` when
+- **One useful face, no vector.** `by_name` answers "who is called this"
+  (exact match: a name introduces a person, an id addresses them); a channel's
+  members are a prefix scan of `memberships`, not of this table. With no vector
+  at all, a user is never a landing seed: retrieval lands on knowledge, never on
+  people.
+- **The reference syntax is `member-{uuid}`**, parsed by `ingest` when
   the tuple's type is the reserved token `user` (ADR-0004's open vocabulary, second
   reserved token after `literal`). The string is wire, never a stored name, so a
   rename cannot move a fact. An unregistered member fails the fact — nothing is
-  created.
+  created. The graph node a member's facts hang on is `member-{uuid}` too
+  (`channel::member_node`).
 - **The row is read across keyspaces**: members live in the `channel` keyspace,
   the facts in `memory`. A point read through the channel handle is fine; a fact's
   batch never spans the two (okm's `commit_batch` writes into the handle it was
@@ -727,7 +735,7 @@ pub struct Facts { /* scope / since / confidence / weight / 3 counters / 2 clock
 `ingest(scope, fact)` decodes one 8-slot tuple and runs ADR-0010 §1's steps
 1–2: an endpoint resolves by its type slot — `entity_by_name` for an ordinary
 type (created when absent, allocating the kind), and for the reserved token
-`user` a PARSE of `member-{channel}-{member}` into a `NodeRef` at ns 42
+`user` a PARSE of `member-{uuid}` into a `NodeRef` at ns 42
 (ADR-0014: nothing is created, an unregistered member fails the fact). Then the
 relation either links a new edge or meets an existing one. Two rules, in
 this order (ADR-0020):

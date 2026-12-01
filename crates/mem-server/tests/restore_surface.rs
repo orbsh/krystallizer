@@ -100,10 +100,10 @@ async fn a_full_restore_lands_every_table_in_the_namespaces_it_declares() {
         .find(|entry| entry.table == "facts")
         .expect("the edge table is in the plan");
     assert_eq!(facts.rows, 1, "the one fact: {landed:?}");
-    let declared = mem_core::export::CATALOG
-        .iter()
+    let declared = mem_core::export::catalog()
+        .into_iter()
         .find(|(name, _)| *name == "facts")
-        .map(|(_, ns)| *ns)
+        .map(|(_, ns)| ns)
         .expect("`facts` is a catalogued table");
     assert_eq!(
         facts.ns, declared,

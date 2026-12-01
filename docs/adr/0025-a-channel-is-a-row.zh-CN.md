@@ -2,7 +2,7 @@
 
 > **Languages:** [English](0025-a-channel-is-a-row.md) (primary) · [中文](0025-a-channel-is-a-row.zh-CN.md)
 
-**Status:** Accepted (2026-11-04)。§§1–3 已落在 mem-core 与 HTTP 面（`channels` ns 45、`memberships` ns 46、四道门、`?app=`）。§4 是身份上的决定；它的键迁移（`member_id` 由 `u64` 改为 `Uuid7`）正在进行，决定本身不受这个排期影响。
+**Status:** Accepted (2026-11-04)。§§2–4 已落在 mem-core 与 HTTP 面（`channels` ns 45、`memberships` ns 46、`members` ns 42 按成员 id 单独成键、四道门）。`apps` 表已**撤除**（2026-12-01）：没有任何读者读它的 `name`，而 ns 43 是 `node_vectors` 的地址。
 **Date:** 2026-11-04
 
 ## Context
@@ -16,9 +16,9 @@
 
 ## Decision
 
-**1. 频道是一行**（`channels`，ns 45）：`[channel_id]` → `{ app_id, scene, created_ms }`。
+**1. 频道是一行**（`channels`，ns 45）：`[channel_id]` → `{ app_id, scene, created_ms, solo }`。
 
-- `app_id` 回答「这个频道属于哪个应用」——OIDC 的 `client_id`，就是那个 `Uuid7`，指向 `apps` 表（ns 43：`[app_id]` → `{ name, created_ms }`）。部署时写定、永不改标，因为它是过滤键：「恰好一个」这个不变量按它来校验。自由文本顶不住——`"gravity"` 两种拼法就是两个应用。
+- `app_id` 回答「这个频道属于哪个应用」——OIDC 的 `client_id`，就是那个 `Uuid7`。它是行上的一个过滤**值**，不是指向已登记应用的引用：原计划用来存名字的目录表（`apps`，ns 43）已于 2026-12-01 撤除，因为没有读者，且 ns 43 是 `node_vectors` 的地址。部署时写定、永不改标，因为它是过滤键：「恰好一个」这个不变量按它来校验。自由文本顶不住——`"gravity"` 两种拼法就是两个应用。
 - `scene` 回答「这个频道是干什么的」，用写它的那些人的话（`private`、`group:ops`）。故意留成自由文本：一个封闭枚举会把每个新场景都变成一次迁移。
 
 两者分开，是因为拥有者和生命周期不同：机器用来过滤的键，不能在有人改标签时跟着变。
@@ -67,6 +67,7 @@
 2. **`memberships` 镜像**（同一次改动）：`members` 只能按频道读，而应用需要另一个方向。
 3. **`owner` 曾被提为 device id**——撤回：device 是 prism 解析的**起点**，不是频道的归属。
 4. **`owner` 改名 `app`**（`7df7508`），并与 `scene` 分开。被否决的名字记在这里，而不是日后在本 ADR 上打补丁。
-5. **`member_id`：`u64` → `Uuid7`**（进行中）：最初的实现用数字成员 id，device → user → channel 这条链没法把 prism 的身份带过去。
+5. **`member_id`：`u64` → `Uuid7`**：最初的实现用数字成员 id，device → user → channel 这条链没法把 prism 的身份带过去。
 6. **app 变成一张表**（`25c5c16`）：`app` 起初是频道行上的 `String`，现在是 `Uuid7` 的 `app_id`，指向 `apps`。手写的过滤键会让「gravity 那唯一一个频道」取决于拼法。
 7. **成员不再按频道切分，镜像表随之消失**（本次改动）：第一版把 `members` 的键做成 `[channel_id][member_id]`，并留 `memberships` 当镜像，关系只能装 `since_ms`。身份是全局的，频道前缀离开成员键之后，关系自己成了一张表——`{ nickname, since_ms }` 加基于它键的 `by_member` 面——镜像也就不需要了。图跟着改：成员节点是 `member-{uuid}`，不再是 `member-{channel}-{uuid}`。
+8. **app 表撤除**（2026-12-01）：第 6 条的 `apps` 表没有读者——过滤读的是频道行自己的 `app_id`——而且它与 `node_vectors` 共用 ns 43，okm 在 attach 时拒绝（一条 ns 一行）。`app_id` 仍是行上的 `Uuid7` 值，背后没有目录表。
