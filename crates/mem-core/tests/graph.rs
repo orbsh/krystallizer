@@ -14,9 +14,10 @@
 )]
 
 use mem_core::graph::{
-    FactTuple, GraphStore, IngestError, IngestOutcome, MergeReport, SplitReport,
+    Assertion, FactTuple, GraphStore, IngestError, IngestOutcome, MergeReport, SplitReport,
+    VIS_OPEN, VIS_PRIVATE,
 };
-use mem_core::{Embedder, EntityKey, EntityRow, Facts, RenderFormat, LITERAL_KIND};
+use mem_core::{Embedder, EntityKey, EntityRow, Facts, RenderFormat, Uuid7, LITERAL_KIND};
 use okm_core::okm_value::Variant;
 use okm_core::{Document, EdgeKey, KeyEncode, Members, NodeRef, Vector};
 use tempfile::tempdir;
@@ -111,6 +112,9 @@ fn entity_key_layout_is_hex_locked() {
 /// honest against the writer (both are the declaration's).
 #[test]
 fn edge_payload_layout_is_locked() {
+    let speaker = "0190aaaa-0000-7000-8000-0000000000aa"
+        .parse::<Uuid7>()
+        .unwrap();
     let edge = Facts {
         scope: 3,
         since: 7,
@@ -122,13 +126,16 @@ fn edge_payload_layout_is_locked() {
         last_read: 1_000,
         last_write: 900,
         recent: Vector::new(vec![11, 22, 33, 44, 55, 66, 77, 88]),
+        by: speaker,
+        vis: VIS_PRIVATE,
     };
     let payload = edge.encode_payload();
     assert_eq!(
         payload.len(),
         8 + 8 + 1 + 4 + 4 + 4 + 4 + 8 + 8   // the hot fields
-            + 1 + 1 + 4 + 8 * 4, // cold frame: tag + len + count + slots
-        "the hot fields + the recency ring"
+            + 1 + 1 + 4 + 8 * 4 // cold frame: tag + len + count + slots
+            + 16 + 1, // the speaker, then the one bit
+        "the hot fields + the recency ring + the speaker and the bit"
     );
     assert_eq!(&payload[0..8], &3u64.to_be_bytes(), "scope");
     assert_eq!(&payload[8..16], &7u64.to_be_bytes(), "since");
@@ -139,18 +146,79 @@ fn edge_payload_layout_is_locked() {
     assert_eq!(&payload[29..33], &9u32.to_be_bytes(), "tool_count");
     assert_eq!(&payload[33..41], &1_000u64.to_be_bytes(), "last_read");
     assert_eq!(&payload[41..49], &900u64.to_be_bytes(), "last_write");
+    // The speaker and the bit are HOT, so they follow the last hot field — the hot block is
+    // emitted in declaration order with the cold fields skipped, wherever they are declared.
+    assert_eq!(payload[65], VIS_PRIVATE, "the bit, after the speaker");
     // The ring is the payload's COLD tail: tag = declaration index, len, count u32, then
     // bare little-endian u32 slots.
-    assert_eq!(payload[49], 9, "cold tag = `recent`'s declaration index");
-    assert_eq!(payload[50], 36, "frame payload = count + 8 slots");
-    assert_eq!(&payload[51..55], &8u32.to_be_bytes(), "slot count");
+    assert_eq!(payload[66], 9, "cold tag = `recent`'s declaration index");
+    assert_eq!(payload[67], 36, "frame payload = count + 8 slots");
+    assert_eq!(&payload[68..72], &8u32.to_be_bytes(), "slot count");
     assert_eq!(
-        &payload[55..59],
+        &payload[72..76],
         &11u32.to_le_bytes(),
         "first (oldest) slot"
     );
-    assert_eq!(&payload[83..87], &88u32.to_le_bytes(), "last (newest) slot");
+    assert_eq!(
+        &payload[100..104],
+        &88u32.to_le_bytes(),
+        "last (newest) slot"
+    );
     assert_eq!(Facts::decode_payload(&payload), edge);
+    // A hot field cannot be appended to a payload that already exists (the hot block has no
+    // length of its own), so this is a LAYOUT GENERATION change, not a compatible addition:
+    // okm refuses to attach a store of another generation and re-encodes rows before a new
+    // generation reads them (ADR-0042/0075). The number is asserted so a silent edit fails
+    // here instead of misreading somebody's store.
+    assert_eq!(
+        Facts::LAYOUT_VERSION,
+        4,
+        "the generation this layout belongs to"
+    );
+}
+
+/// The speaker and the one bit ride the fact's OWN row: a member's private assertion is the
+/// same edge as anybody's, with a smaller audience — not a separate table, not a second copy
+/// to keep in step.
+///
+/// A re-assertion rewrites WHO said it and with what audience, because the row is the latest
+/// claim and not a list of claims. The store takes the writer's word here: deciding that a
+/// private fact may not be re-stated openly is a policy for the reader, not a rule the row
+/// can enforce against the person who wrote it.
+#[test]
+fn a_fact_carries_its_speaker_and_one_bit_of_sensitivity() {
+    let dir = tempdir().unwrap();
+    let mut graph = GraphStore::open(dir.path()).unwrap();
+    let alice = "0190aaaa-0000-7000-8000-0000000000a1"
+        .parse::<Uuid7>()
+        .unwrap();
+
+    let first =
+        r#"["galaxy_repo","repository",{},"PIVOTED_TO",{"since":10},"k10r_core","system",{}]"#;
+    let outcome = graph
+        .ingest_as(1, &tuple(first), Assertion::by(alice).private())
+        .unwrap();
+    let IngestOutcome::Linked { key } = outcome else {
+        panic!("the first write links, got {outcome:?}")
+    };
+    let fact = graph.fact(&key).unwrap().unwrap();
+    assert_eq!(fact.edge.by, alice, "the person who said it");
+    assert_eq!(fact.edge.vis, VIS_PRIVATE, "and the audience they gave it");
+
+    // A newer assertion of the same fact — the deployment's this time, and openly.
+    let second =
+        r#"["galaxy_repo","repository",{},"PIVOTED_TO",{"since":20},"k10r_core","system",{}]"#;
+    graph
+        .ingest_as(1, &tuple(second), Assertion::deployment())
+        .unwrap();
+    let fact = graph.fact(&key).unwrap().unwrap();
+    assert_eq!(
+        fact.edge.by,
+        Uuid7::default(),
+        "the deployment, which is nobody in particular"
+    );
+    assert_eq!(fact.edge.vis, VIS_OPEN, "stated openly this time");
+    assert_eq!(fact.edge.since, 20, "and it is the newer claim");
 }
 
 /// One name = one node inside one scope; the same name in another scope is

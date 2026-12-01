@@ -2085,8 +2085,10 @@ impl IntoResponse for FactError {
 async fn ingest_facts(
     State(state): State<Arc<MemState>>,
     Path(scope): Path<u64>,
+    Query(asserted): Query<AssertedQuery>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Vec<serde_json::Value>>, FactError> {
+    let assertion = asserted.parse()?;
     let Some(items) = body.as_array() else {
         return Err(FactError {
             error: "the body must be a JSON array of fact tuples".to_string(),
@@ -2129,7 +2131,8 @@ async fn ingest_facts(
     let mut graph = state.graph.lock().await;
     let mut answers = Vec::with_capacity(items.len());
     for landed in decoded.into_iter() {
-        let landed = landed.and_then(|fact| graph.ingest_prepared(scope, &fact, &prepared));
+        let landed =
+            landed.and_then(|fact| graph.ingest_prepared_as(scope, &fact, assertion, &prepared));
         answers.push(match landed {
             Ok(outcome) => serde_json::json!(IngestOutcomeDto::from(outcome)),
             Err(e) => serde_json::json!({
@@ -2165,6 +2168,42 @@ pub struct SeedDto {
     pub score: f32,
     pub name: String,
     pub kind: String,
+}
+
+/// Who is asserting: `?by=<member uuid>&vis=open|private`, both optional.
+///
+/// The speaker is the REQUEST's, not the tuple's — one turn speaks with one voice. An absent
+/// `by` is the deployment itself (a restore, a migration, a scheduled pass); an absent `vis` is
+/// open, which is also what every fact written before this parameter existed decodes as.
+#[derive(Deserialize, Default)]
+pub struct AssertedQuery {
+    pub by: Option<String>,
+    pub vis: Option<String>,
+}
+
+impl AssertedQuery {
+    fn parse(&self) -> Result<mem_core::graph::Assertion, FactError> {
+        let by = match self.by.as_deref() {
+            Some(raw) if !raw.is_empty() => {
+                raw.parse::<mem_core::Uuid7>().map_err(|_| FactError {
+                    error: format!("`{raw}` is not a member id (a uuid)"),
+                    status: StatusCode::BAD_REQUEST,
+                })?
+            }
+            _ => mem_core::Uuid7::default(),
+        };
+        let vis = match self.vis.as_deref() {
+            None | Some("") | Some("open") => mem_core::graph::VIS_OPEN,
+            Some("private") => mem_core::graph::VIS_PRIVATE,
+            Some(other) => {
+                return Err(FactError {
+                    error: format!("`{other}` is not a visibility: `open` or `private`"),
+                    status: StatusCode::BAD_REQUEST,
+                })
+            }
+        };
+        Ok(mem_core::graph::Assertion { by, vis })
+    }
 }
 
 /// The retrieval door's query: `?q=<text>&k=<n>` — `k` defaults to 10.
@@ -2582,6 +2621,12 @@ pub struct FactViewDto {
     pub tool_count: u32,
     pub last_read: u64,
     pub last_write: u64,
+    /// WHO asserted it: the member id, or `null` for the deployment itself (a restore, a
+    /// migration, a scheduled pass). Readable because an author nobody can read is half a
+    /// rule — the visibility work asks this field first.
+    pub by: Option<String>,
+    /// `1` = peers in the organisation may see it, `0` = the author's eyes only.
+    pub vis: u8,
     /// The facts this fact points at (PLAN 4c), each as the target's tuple hex.
     /// Each one is an address a caller may follow on its own —
     /// `GET /graph/{scope}/facts/{key}` — never a subtree this answer inlined.
@@ -2610,6 +2655,8 @@ impl From<mem_core::graph::FactView> for FactViewDto {
             tool_count: v.edge.tool_count,
             last_read: v.edge.last_read,
             last_write: v.edge.last_write,
+            by: (v.edge.by != mem_core::Uuid7::default()).then(|| v.edge.by.to_string()),
+            vis: v.edge.vis,
             refs: v.refs.iter().map(mem_core::graph::key_hex).collect(),
         }
     }

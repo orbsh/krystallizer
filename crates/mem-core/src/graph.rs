@@ -330,8 +330,11 @@ const COMMUNITY_KIND: &str = "community";
 // Layout v2 appended the counters and clocks after `weight` (the hot width
 // grew). v3 appends the recency ring at the TAIL, which is okm's one legal way
 // to add a field: a payload written by an older version simply lacks the frame
-// and decodes to the declared default, so no store rebuild is involved.
-#[ok_layout(version = 3)]
+// and decodes to the declared default, so no store rebuild is involved. v4
+// appends the speaker and the one bit of sensitivity the same way, after the
+// ring — `by`/`vis` on a row written before them decode as the deployment's and
+// open, which is exactly what an unattributed fact means.
+#[ok_layout(version = 4)]
 // Each algorithm-queried field gets its own counting-family 0x1 index,
 // declared here (a face is a declaration, never implied by the field's
 // existence). Two faces only, because two reads exist; `by_confidence` and a
@@ -380,6 +383,72 @@ pub struct Facts {
     #[ok_default(::okm_core::Vector::new(vec![0u32; RECENT_SLOTS]))]
     #[ok_len(8)]
     pub recent: Vector<u32>,
+    /// WHO asserted it: a member id, or nil for the deployment itself (a restore, a
+    /// migration, a scheduled pass — anything that is not a person speaking). It is the
+    /// author of the row, and the first thing every visibility rule asks about.
+    ///
+    /// HOT, so it cannot be appended to rows that already exist (a hot block carries no
+    /// length of its own): the layout generation went to v4, and a store of the previous
+    /// generation does not attach until its rows are re-encoded.
+    #[ok_default(::okm_core::Uuid7::default())]
+    pub by: Uuid7,
+    /// ONE bit of sensitivity: `1` = a peer in the same organisation may see it, `0` =
+    /// the author's eyes only. Not a taxonomy and not a ladder — a permission tree buys
+    /// bureaucracy, and this tool is built for teams where open is the cheap failure.
+    #[ok_default(1)]
+    pub vis: u8,
+}
+
+/// Who is asserting, and how far the assertion may travel.
+///
+/// It is a property of the REQUEST, not of each tuple: one turn speaks with one voice,
+/// and a batch mixing voices is not a batch a turn produces. The 8-slot tuple therefore
+/// stays 8 slots — like `ts_ms` on a checkpoint, the speaker is the caller's, not the
+/// payload's.
+#[derive(Clone, Copy, Debug)]
+pub struct Assertion {
+    /// The member speaking; nil = the deployment itself.
+    pub by: Uuid7,
+    /// `VIS_OPEN` or `VIS_PRIVATE` (see [`Facts::vis`]).
+    pub vis: u8,
+}
+
+/// A peer in the same organisation may see it. The default, and the only value a row
+/// written before the column existed can decode as.
+pub const VIS_OPEN: u8 = 1;
+/// The author's eyes only.
+pub const VIS_PRIVATE: u8 = 0;
+
+impl Default for Assertion {
+    fn default() -> Self {
+        Assertion {
+            by: Uuid7::default(),
+            vis: VIS_OPEN,
+        }
+    }
+}
+
+impl Assertion {
+    /// The deployment speaking: nobody in particular, and nothing to hide.
+    pub fn deployment() -> Self {
+        Self::default()
+    }
+
+    /// One member speaking, openly.
+    pub fn by(member: Uuid7) -> Self {
+        Assertion {
+            by: member,
+            vis: VIS_OPEN,
+        }
+    }
+
+    /// The same, privately.
+    pub fn private(self) -> Self {
+        Assertion {
+            vis: VIS_PRIVATE,
+            ..self
+        }
+    }
 }
 
 /// A fresh fact row: counters and clocks at zero, the ring fully unused.
@@ -399,6 +468,8 @@ impl Default for Facts {
             last_read: 0,
             last_write: 0,
             recent: Vector::new(vec![0; RECENT_SLOTS]),
+            by: Uuid7::default(),
+            vis: VIS_OPEN,
         }
     }
 }
@@ -2592,7 +2663,21 @@ impl GraphStore {
     /// Land one fact (ADR-0010 §1 steps 1–2): resolve both endpoints to
     /// nodes, then link the fact or adjudicate it against an incumbent.
     pub fn ingest(&mut self, scope: u64, fact: &FactTuple) -> Result<IngestOutcome, IngestError> {
-        self.ingest_prepared(scope, fact, &BTreeMap::new())
+        self.ingest_as(scope, fact, Assertion::default())
+    }
+
+    /// Ingest AS somebody: the row records the author and the one bit of sensitivity.
+    ///
+    /// Nothing else changes — a private fact is the same fact with a smaller audience, and
+    /// the write path does not treat it differently (there is no separate table to leak
+    /// from, and no second copy to keep in step).
+    pub fn ingest_as(
+        &mut self,
+        scope: u64,
+        fact: &FactTuple,
+        assertion: Assertion,
+    ) -> Result<IngestOutcome, IngestError> {
+        self.ingest_prepared_as(scope, fact, assertion, &BTreeMap::new())
     }
 
     /// The texts this batch would have to embed: the names no entity row answers for yet.
@@ -2643,6 +2728,17 @@ impl GraphStore {
         &mut self,
         scope: u64,
         fact: &FactTuple,
+        prepared: &BTreeMap<String, Vec<f32>>,
+    ) -> Result<IngestOutcome, IngestError> {
+        self.ingest_prepared_as(scope, fact, Assertion::default(), prepared)
+    }
+
+    /// `ingest_prepared`, with the speaker stated by the caller.
+    pub fn ingest_prepared_as(
+        &mut self,
+        scope: u64,
+        fact: &FactTuple,
+        assertion: Assertion,
         prepared: &BTreeMap<String, Vec<f32>>,
     ) -> Result<IngestOutcome, IngestError> {
         let src = self.resolve(scope, &fact.head, prepared)?;
@@ -2724,6 +2820,8 @@ impl GraphStore {
                 let next = Facts {
                     since,
                     confidence,
+                    by: assertion.by,
+                    vis: assertion.vis,
                     ..old
                 }
                 .touched(Touch::Write, since);
@@ -2760,6 +2858,8 @@ impl GraphStore {
                     let next = Facts {
                         since,
                         confidence,
+                        by: assertion.by,
+                        vis: assertion.vis,
                         ..old
                     }
                     .touched(Touch::Write, since);
@@ -2781,6 +2881,8 @@ impl GraphStore {
             scope,
             since,
             confidence,
+            by: assertion.by,
+            vis: assertion.vis,
             ..Default::default()
         }
         .touched(Touch::Write, since);
@@ -3162,9 +3264,11 @@ impl GraphStore {
     /// Every edge incident to the loser is stated in the fragment, which is what
     /// okm's completeness check demands before it will retire a node.
     ///
-    /// The loser's entity row and vector go afterwards, in their own batch: they
-    /// are k10r's documents, not graph rows. A crash between the two leaves an
-    /// entity with no edges — visible, and cheaper than the reverse.
+    /// The loser's entity row and its vector go in the SAME batch as the graph change
+    /// (they are k10r's documents, not graph rows, so they are encoded into the batch
+    /// okm's replacement was handed). A crash between two commits used to leave an
+    /// entity with no edge pointing at it — a name no read reaches that the next write
+    /// of that name would adopt — which is worse than either half alone.
     pub fn merge(
         &mut self,
         scope: u64,

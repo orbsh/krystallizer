@@ -1779,3 +1779,87 @@ async fn a_team_is_registered_named_and_read_back() {
         .unwrap();
     assert_eq!(junk.status(), 400);
 }
+
+/// The speaker is the REQUEST's, not the tuple's: `?by=<uuid>&vis=private` states it once for
+/// the whole batch, and the fact's own answer carries both back (`by` null = the deployment).
+///
+/// A typo in either is the CALLER's mistake — 400 naming the value — never a store failure,
+/// and never an open fact written because the parameter was quietly ignored.
+#[tokio::test]
+async fn a_write_states_its_speaker_and_the_fact_answers_with_it() {
+    let (base, _dir) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let alice = "0190aaaa-0000-7000-8000-0000000000a1";
+
+    let landed: Vec<serde_json::Value> = client
+        .post(format!("{base}/memories/1?by={alice}&vis=private"))
+        .json(&json!([[
+            "quiet_fact",
+            "note",
+            {},
+            "MENTIONS",
+            {},
+            "thing",
+            "thing",
+            {}
+        ]]))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let key = landed[0]["key"].as_str().unwrap().to_string();
+
+    let fact: serde_json::Value = client
+        .get(format!("{base}/graph/1/facts/{key}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fact["by"], json!(alice), "the member who said it");
+    assert_eq!(fact["vis"], json!(0), "and the audience they gave it");
+
+    // Nothing stated = nobody in particular, openly — null rather than a made-up id.
+    let landed: Vec<serde_json::Value> = client
+        .post(format!("{base}/memories/1"))
+        .json(&json!([[
+            "loud_fact",
+            "note",
+            {},
+            "MENTIONS",
+            {},
+            "thing",
+            "thing",
+            {}
+        ]]))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let key = landed[0]["key"].as_str().unwrap().to_string();
+    let fact: serde_json::Value = client
+        .get(format!("{base}/graph/1/facts/{key}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fact["by"], serde_json::Value::Null, "the deployment");
+    assert_eq!(fact["vis"], json!(1), "open");
+
+    for bad in ["by=not-a-uuid", "vis=secret"] {
+        let response = client
+            .post(format!("{base}/memories/1?{bad}"))
+            .json(&json!([["x", "note", {}, "MENTIONS", {}, "y", "note", {}]]))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400, "`{bad}` is the caller's mistake");
+    }
+}

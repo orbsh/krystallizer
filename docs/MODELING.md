@@ -704,8 +704,22 @@ One fact = two nodes + one edge; this is the EDGE table (ADR-0010 §1). Declared
     by_since { fields(since) },              // two faces, each naming its reader
     by_scope_weight { fields(scope, weight) },  // the scope-prefixed ranking (PLAN 4a)
 )]
-pub struct Facts { /* scope / since / confidence / weight / 3 counters / 2 clocks / 8-slot recent ring */ }
+pub struct Facts { /* scope / since / confidence / weight / 3 counters / 2 clocks / 8-slot recent ring / by / vis */ }
 ```
+
+- **`by` and `vis` are the assertion's speaker and its audience** (layout v4,
+  2026-12-01). `by` is a member id (`Uuid7`, 16 bytes) or nil, which means the
+  DEPLOYMENT spoke — a restore, a migration, a scheduled pass, anything that is
+  not a person. `vis` is ONE bit: `1` (open) = a peer in the organisation may see
+  it, `0` (private) = the author's eyes only. Neither is in the 8-slot tuple: the
+  speaker is a property of the REQUEST, like `ts_ms` on a checkpoint, so one turn
+  speaks with one voice and the tuple stays the shape it is. Both are HOT fields,
+  so v4 is a layout GENERATION and not a compatible addition — a hot block has no
+  length of its own, so okm refuses to attach a store of another generation and
+  re-encodes rows before a new one reads them (ADR-0042/0075). An existing corpus
+  therefore comes back through a rebuild or export/import, never in place; when
+  it does, its facts carry no speaker and are open, which is what an unattributed
+  fact means.
 
 - **The edge collection builds its own keys, so the KEY carries no scope
   segment.** The ROW does carry a `scope` — a denormalized copy of its source
