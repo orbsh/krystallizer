@@ -362,6 +362,20 @@ pub struct SessionView {
     /// compression is in flight, so a second pass over the same span would be
     /// a wasted model call.
     pub compressing: bool,
+    /// The store's clock when that marker was opened. The marker is a LEASE,
+    /// not a latch: `compress::marker_expired` treats one older than the
+    /// prompt-cache lifetime as dead and lets the span be proposed again, so a
+    /// summary that never lands (the turn died) cannot silence compression
+    /// forever. `None` beside `compressing = true` is a node written before the
+    /// lease existed — also dead, because the process that opened it did not
+    /// survive.
+    pub compressing_since: Option<u64>,
+    /// The marker's own pointer — the span end it was opened at. A dead marker
+    /// is re-proposed HERE rather than at a fresh split: the node names exactly
+    /// what its summary covers, so a late summary from the attempt that looked
+    /// lost lands on a row that describes it, never on a newer node that covers
+    /// more.
+    pub compressing_at: Option<Pointer>,
     /// Log entries strictly after `coverage_ts`, key order (== time
     /// order, BE bytes).
     pub increment: Vec<(MessageKey, MessageRow)>,
@@ -380,6 +394,9 @@ pub type HeadKey = Vec<u8>;
 pub mod checkpoint_field {
     /// The frozen head of a compression: an array of `HeadKey` bytes.
     pub const HEAD: &str = "head";
+    /// The store's clock at which the node was opened: the lease's start, a
+    /// `u64` millisecond. Absent on nodes written before the lease existed.
+    pub const OPENED: &str = "opened_ms";
 }
 
 /// The graph node name a channel member's facts hang on (ADR-0009 §1).
@@ -863,12 +880,25 @@ impl ChannelStore {
         let compressing = nodes.last().is_some_and(|(key, row)| {
             row.summary.is_empty() && Pointer::of_checkpoint(key) > coverage
         });
+        // The lease's clock rides the node's dynamic segment beside the head. A
+        // marker written before the lease existed answers None, which the engine
+        // reads as dead.
+        let compressing_since = match (compressing, nodes.last()) {
+            (true, Some((key, _))) => self.checkpoint_opened(key)?,
+            _ => None,
+        };
+        let compressing_at = match (compressing, nodes.last()) {
+            (true, Some((key, _))) => Some(Pointer::of_checkpoint(key)),
+            _ => None,
+        };
         Ok(SessionView {
             coverage,
             summary,
             suggested,
             head,
             compressing,
+            compressing_since,
+            compressing_at,
             increment: self.increment(channel_id, coverage)?,
             read_at: self.read_at(channel_id, member_id)?,
         })
@@ -940,15 +970,63 @@ impl ChannelStore {
             .map_err(|e| e.to_string())
     }
 
+    /// Write the frozen heads AND the lease clock into a node's dynamic segment,
+    /// in one map: the segment is replaced wholesale by a map payload, so two
+    /// separate writes would leave only the later one.
+    fn write_open(
+        &mut self,
+        key: &CheckpointKey,
+        head: &[HeadKey],
+        opened_ms: u64,
+    ) -> Result<(), String> {
+        let mut fields = std::collections::BTreeMap::new();
+        fields.insert(
+            checkpoint_field::HEAD.to_string(),
+            okm_core::okm_value::Variant::Array(
+                head.iter()
+                    .map(|wire| okm_core::okm_value::Variant::Bytes(wire.clone()))
+                    .collect(),
+            ),
+        );
+        fields.insert(
+            checkpoint_field::OPENED.to_string(),
+            okm_core::okm_value::Variant::U64(opened_ms),
+        );
+        self.checkpoints
+            .put(
+                key,
+                &okm_core::okm_value::Variant::Map(crate::document::dict(&fields)),
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    /// The lease clock of a node: when it was opened. `None` = written before
+    /// the lease existed, which `compress::marker_expired` treats as dead — the
+    /// process that opened it did not survive.
+    fn checkpoint_opened(&mut self, key: &CheckpointKey) -> Result<Option<u64>, String> {
+        let Some(doc) = crate::document::at(&self.checkpoints, key).map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        Ok(match doc.get(checkpoint_field::OPENED) {
+            Some(okm_core::okm_value::Variant::U64(ms)) => Some(*ms),
+            _ => None,
+        })
+    }
+
     /// Open a compression AT the pointer k10r served (ADR-0008 §4): the node
     /// exists with an EMPTY summary — it carries the frozen head and marks the
     /// span as taken, while the read keeps answering from the node below until
-    /// this one lands. Re-opening the same pointer is a no-op by key.
+    /// this one lands. Re-opening the same pointer RENEWS THE LEASE (the clock
+    /// is rewritten): the marker is a lease, so an expired one is proposed
+    /// again. A node that already carries a summary is never reopened — a late
+    /// proposal must not wipe a landed one.
     pub fn open_checkpoint(
         &mut self,
         channel_id: u64,
         pointer: Pointer,
         head: &[HeadKey],
+        opened_ms: u64,
     ) -> Result<(), String> {
         let key = CheckpointKey {
             channel_id,
@@ -956,6 +1034,14 @@ impl ChannelStore {
             ts_ms: pointer.ts_ms,
             sub: pointer.sub,
         };
+        if self
+            .checkpoints
+            .get_row(&key)
+            .map_err(|e| e.to_string())?
+            .is_some_and(|row| !row.summary.is_empty())
+        {
+            return Ok(());
+        }
         self.checkpoints
             .put(
                 &key,
@@ -967,7 +1053,7 @@ impl ChannelStore {
                 },
             )
             .map_err(|e| e.to_string())?;
-        self.write_head(&key, head)
+        self.write_open(&key, head, opened_ms)
     }
 
     /// The span the newest OPEN node closes: `(start, end)` where `start` is

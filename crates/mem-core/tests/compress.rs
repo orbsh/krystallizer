@@ -29,6 +29,10 @@ fn m(n: u8) -> mem_core::Uuid7 {
     mem_core::Uuid7::from_bytes(bytes)
 }
 
+/// The store's clock in these cases. The policy reads it only to age an
+/// in-flight marker; every other case is clock-free by construction.
+const NOW: u64 = 1_000_000;
+
 const PARAMS: Params = Params {
     context_bytes: 1000,
     budget_percent: 50,
@@ -62,6 +66,8 @@ fn view(turns: &[(u64, u64)]) -> SessionView {
         suggested: Pointer::NONE,
         head: None,
         compressing: false,
+        compressing_since: None,
+        compressing_at: None,
         increment: turns.iter().map(|(turn, ts)| entry(*turn, *ts)).collect(),
         read_at: None,
     }
@@ -80,7 +86,7 @@ fn at(turn_id: u64, ts_ms: u64, sub: u16) -> Pointer {
 #[test]
 fn budget_fires_and_splits_at_the_largest_gap() {
     let v = view(&[(1, 100), (2, 200), (3, 900)]);
-    let verdict = evaluate(&v, 600, None, &PARAMS).expect("budget fired");
+    let verdict = evaluate(&v, 600, None, NOW, &PARAMS).expect("budget fired");
     assert_eq!(verdict.trigger, Trigger::Budget);
     assert_eq!(
         verdict.checkpoint,
@@ -95,7 +101,7 @@ fn budget_fires_and_splits_at_the_largest_gap() {
 #[test]
 fn budget_stays_silent_below_the_mid_band() {
     let v = view(&[(1, 100), (2, 200), (3, 900)]);
-    assert!(evaluate(&v, 400, None, &PARAMS).is_none());
+    assert!(evaluate(&v, 400, None, NOW, &PARAMS).is_none());
 }
 
 /// The floor outranks every trigger: a short view is all signal, and a
@@ -103,7 +109,65 @@ fn budget_stays_silent_below_the_mid_band() {
 #[test]
 fn the_floor_silences_every_trigger() {
     let v = view(&[(1, 100), (2, 200), (3, 900)]);
-    assert!(evaluate(&v, 50, Some(10 * PARAMS.cache_ttl_ms), &PARAMS).is_none());
+    assert!(evaluate(&v, 50, Some(10 * PARAMS.cache_ttl_ms), NOW, &PARAMS).is_none());
+}
+
+/// A compression already in flight silences the engine: the marker row is above
+/// the coverage point, and proposing the same span again would buy a second
+/// model call for an answer that is already on its way (ADR-0008 §4).
+#[test]
+fn an_in_flight_marker_silences_the_engine() {
+    let mut v = view(&[(1, 100), (2, 200), (3, 900)]);
+    v.compressing = true;
+    v.compressing_since = Some(NOW - 1);
+    assert!(
+        evaluate(&v, 900, Some(10 * PARAMS.cache_ttl_ms), NOW, &PARAMS).is_none(),
+        "both triggers fire and the marker still wins"
+    );
+}
+
+/// The marker is a LEASE: one that outlived the prompt-cache lifetime means the
+/// summary is never coming (the turn died), so the span is proposed again —
+/// otherwise a single lost summary would silence compression forever. The
+/// re-proposal names the MARKER's own pointer, not a fresh split: a late summary
+/// must land on a row that covers exactly what it summarizes.
+#[test]
+fn a_marker_past_its_lease_is_proposed_again_at_its_own_pointer() {
+    let mut v = view(&[(1, 100), (2, 200), (3, 900)]);
+    v.compressing = true;
+    v.compressing_since = Some(NOW - PARAMS.cache_ttl_ms - 1);
+    v.compressing_at = Some(at(1, 100, 0));
+    let verdict = evaluate(&v, 900, None, NOW, &PARAMS).expect("the lease expired");
+    assert_eq!(verdict.trigger, Trigger::Budget);
+    assert_eq!(
+        verdict.checkpoint,
+        at(1, 100, 0),
+        "the node's own pointer, not the mechanical split at 2"
+    );
+}
+
+/// The boundary is the lease's own: still live AT the lifetime, dead one
+/// millisecond past it — an off-by-one here is either a wedge or a wasted call.
+#[test]
+fn the_lease_is_live_until_it_is_exceeded() {
+    let mut v = view(&[(1, 100), (2, 200), (3, 900)]);
+    v.compressing = true;
+    v.compressing_since = Some(NOW - PARAMS.cache_ttl_ms);
+    v.compressing_at = Some(at(1, 100, 0));
+    assert!(
+        evaluate(&v, 900, None, NOW, &PARAMS).is_none(),
+        "exactly at the lifetime the compression may still be in flight"
+    );
+}
+
+/// A marker with no clock predates the lease (an older build wrote it): the
+/// process that opened it did not survive, so it holds nothing.
+#[test]
+fn a_marker_with_no_clock_is_dead() {
+    let mut v = view(&[(1, 100), (2, 200), (3, 900)]);
+    v.compressing = true;
+    v.compressing_at = Some(at(1, 100, 0));
+    assert!(evaluate(&v, 900, None, NOW, &PARAMS).is_some());
 }
 
 /// The cache clock speaks only when a clock rode the read: no cursor (or
@@ -112,10 +176,10 @@ fn the_floor_silences_every_trigger() {
 #[test]
 fn the_cache_clock_needs_a_clock() {
     let v = view(&[(1, 100), (2, 200), (3, 900)]);
-    assert!(evaluate(&v, 200, None, &PARAMS).is_none());
-    let idle = evaluate(&v, 200, Some(59_999), &PARAMS);
+    assert!(evaluate(&v, 200, None, NOW, &PARAMS).is_none());
+    let idle = evaluate(&v, 200, Some(59_999), NOW, &PARAMS);
     assert!(idle.is_none(), "just under the TTL");
-    let fired = evaluate(&v, 200, Some(60_000), &PARAMS).expect("TTL reached");
+    let fired = evaluate(&v, 200, Some(60_000), NOW, &PARAMS).expect("TTL reached");
     assert_eq!(fired.trigger, Trigger::CacheClock);
     assert_eq!(fired.idle_ms, Some(60_000));
 }
@@ -125,7 +189,7 @@ fn the_cache_clock_needs_a_clock() {
 #[test]
 fn both_signals_are_recorded_as_both() {
     let v = view(&[(1, 100), (2, 200), (3, 900)]);
-    let verdict = evaluate(&v, 600, Some(90_000), &PARAMS).unwrap();
+    let verdict = evaluate(&v, 600, Some(90_000), NOW, &PARAMS).unwrap();
     assert_eq!(verdict.trigger, Trigger::Both);
 }
 
@@ -134,13 +198,13 @@ fn both_signals_are_recorded_as_both() {
 #[test]
 fn a_span_with_no_turn_boundary_splits_at_its_end() {
     let single = view(&[(1, 900)]);
-    let verdict = evaluate(&single, 600, None, &PARAMS).expect("budget fired");
+    let verdict = evaluate(&single, 600, None, NOW, &PARAMS).expect("budget fired");
     assert_eq!(verdict.checkpoint, at(1, 900, 0));
     assert_eq!(verdict.max_gap_ms, None);
 
     // Many rounds of ONE turn: nothing inside a turn is a boundary.
     let one_turn = view(&[(1, 900), (1, 900), (1, 900)]);
-    let verdict = evaluate(&one_turn, 600, None, &PARAMS).unwrap();
+    let verdict = evaluate(&one_turn, 600, None, NOW, &PARAMS).unwrap();
     assert_eq!(
         verdict.checkpoint,
         at(1, 900, 0),
@@ -154,7 +218,7 @@ fn a_span_with_no_turn_boundary_splits_at_its_end() {
 #[test]
 fn same_millisecond_turns_still_bound_the_split() {
     let v = view(&[(1, 900), (2, 900), (3, 900)]);
-    let verdict = evaluate(&v, 600, None, &PARAMS).unwrap();
+    let verdict = evaluate(&v, 600, None, NOW, &PARAMS).unwrap();
     assert_eq!(
         verdict.checkpoint,
         at(1, 900, 0),
@@ -168,7 +232,7 @@ fn same_millisecond_turns_still_bound_the_split() {
 #[test]
 fn gap_ties_resolve_to_the_earlier_split() {
     let v = view(&[(1, 100), (2, 500), (3, 900)]);
-    let verdict = evaluate(&v, 600, None, &PARAMS).unwrap();
+    let verdict = evaluate(&v, 600, None, NOW, &PARAMS).unwrap();
     assert_eq!(verdict.checkpoint, at(1, 100, 0));
     assert_eq!(verdict.max_gap_ms, Some(400));
 }
@@ -177,7 +241,7 @@ fn gap_ties_resolve_to_the_earlier_split() {
 #[test]
 fn an_empty_increment_never_fires() {
     let v = view(&[]);
-    assert!(evaluate(&v, 10_000, Some(10 * PARAMS.cache_ttl_ms), &PARAMS).is_none());
+    assert!(evaluate(&v, 10_000, Some(10 * PARAMS.cache_ttl_ms), NOW, &PARAMS).is_none());
 }
 
 /// The verdict carries the parameter snapshot, so the decision log can be
@@ -185,7 +249,7 @@ fn an_empty_increment_never_fires() {
 #[test]
 fn the_verdict_carries_its_parameter_snapshot() {
     let v = view(&[(1, 100), (2, 200), (3, 900)]);
-    let verdict = evaluate(&v, 600, Some(70_000), &PARAMS).unwrap();
+    let verdict = evaluate(&v, 600, Some(70_000), NOW, &PARAMS).unwrap();
     assert_eq!(verdict.context_bytes, 1000);
     assert_eq!(verdict.budget_percent, 50);
     assert_eq!(verdict.cache_ttl_ms, 60_000);

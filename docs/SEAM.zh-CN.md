@@ -48,14 +48,20 @@ community id），但**维护**那个结构从来不是消费方的活儿。所�
 拉取、修补、回写 k10r 自己的索引」的门既不属于核心也不属于分析——它是设计错误；
 曾经待在这里的那四扇固化门就是它（2026-10-20 撤除）。
 
-### 1a. 核心 API——`/channels`、`/memories`、`/code`
+### 1a. 核心 API——`/channels`、`/members`、`/memories`、`/tasks`、`/code`、`/runs`
 
 | 门（HTTP） | mem-core 原语 | 表（ns） | 状态 |
 |---|---|---|---|
 | `POST /channels/{c}/messages` | `ChannelStore::append` | messages (33) | 已落 |
 | `GET /channels/{c}/messages` | `ChannelStore::history`——**人的视图**（ADR-0009 §4）：按日志序给每一条，带归属名，没有 checkpoint、没有摘要、没有合并 | messages (33) + members (42) | 已落（2026-10-20） |
-| `GET /channels/{c}/members/{m}/session?format=&ts_ms=` | `channel::fetch_full` + `view::assemble`（头部 → 压缩点 → 增量）+ `render::render_head`；读取时跑 `compress::evaluate`，判词随 `tails: [{name, prompt, from_*, to_*}]` 出行（ADR-0017 的操作表）——引擎先在那个切分点上开出「正在压」的节点（空摘要 = 标记，DTO 的 `compressing` 据此为真）；该节点的 `suggested_*`（那一趟本会选择的切点）也随同一个 DTO 出行；`note_read` 盖的是**这个成员**的游标（缓存钟量它；单人+agent 没有行时就是日志最后一条） | messages (33) + checkpoints (34) + cursors (39，多方) + 头部的那些事实 (36/37) | 已落（视图形状 2026-10-20；压缩判词 2026-10-20） |
+| `GET /channels/{c}/members/{m}/session?format=&ts_ms=` | `channel::fetch_full` + `view::assemble`（头部 → 压缩点 → 增量）+ `render::render_head`；读取时跑 `compress::evaluate`，判词随 `tails: [{name, prompt, from_*, to_*}]` 出行（ADR-0017 的操作表）——引擎先在那个切分点上开出「正在压」的节点（空摘要 = 标记，DTO 的 `compressing` 据此为真；标记带着存储侧的时钟，超过一个 prompt cache 生命周期就不再占住这一段，DTO 也据此报 false）；该节点的 `suggested_*`（那一趟本会选择的切点）也随同一个 DTO 出行；`note_read` 盖的是**这个成员**的游标（缓存钟量它；单人+agent 没有行时就是日志最后一条） | messages (33) + checkpoints (34) + cursors (39，多方) + 头部的那些事实 (36/37) | 已落（视图形状 2026-10-20；压缩判词 2026-10-20） |
 | `POST /channels/{c}/members/{m}/checkpoint` | `ChannelStore::complete_checkpoint`——正文是摘要，外加可选的那一趟本会选择的切点（`suggested_ts` + `suggested_sub`）；填进 k10r 开出的那一行，切点对这一段的校验在门里（没有开着的行 = 400；切点落在段外 = 400） | checkpoints (34) | 已落（2026-10-20；两份产物 2026-10-26） |
+| `POST /channels/{c}` / `GET /channels/{c}` | `ChannelStore::put_channel`（正文 `{app_id, scene, created_ms, solo?}`；按 id 幂等）/ `ChannelStore::channel`（那一行，不存在 = 404） | channels (45) | 已落（2026-11-04） |
+| `GET /channels?app=&solo=` | `ChannelStore::channels_of_app`（按行上的 `app_id` 等值，可再按 `solo` 过滤） | channels (45) | 已落（2026-11-04） |
+| `POST /channels/{c}/members` / `GET /channels/{c}/members` | `ChannelStore::join`（身份行 + 关系行，一个批）/ `ChannelStore::members`（`memberships` 上的前缀扫描） | members (42) + memberships (46) | 已落（2026-11-04） |
+| `GET /members/{m}/channels?app=&solo=` | `ChannelStore::channels_of(member)`——`by_member` 前导面，再按频道行自己的过滤 | memberships (46) + channels (45) | 已落（2026-11-04） |
+| `GET /members?name=` / `GET /members/{m}` | `ChannelStore::members_named`（精确匹配；不带 name = `all_members`）/ `ChannelStore::member`（未知 id = 404） | members (42) | 已落（2026-11-04） |
+| `GET /runs/{scope}` / `GET /runs/{scope}/{id}` / `PUT /runs/{scope}/{id}` | `GraphStore::runs_of`（该 scope 的 run 摘要）/ `run`（快照 + 它的 revision）/ `put_run_if`（不透明字节，按调用方上次读到的 revision 条件写） | runs (47) | 已落（2026-11） |
 | `POST /memories/{scope}` | 对数组的**每个元素**调 `GraphStore::ingest`（元素就是 8 元组；`scope` 走路径）。2026-10-22 改多条：畸形元素答 `refused` 并带核心自己的原因，同批其他条目照常落地；只有 body 不是数组才是 400 | 实体（36）+ 事实（37） | 已落（2026-10-17），多条（2026-10-22） |
 | `POST /memories/{scope}/recall`（body：`{q, k, ts_ms, format}` 的数组） | 逐查询调 `GraphStore::recall`（落点 → 着陆到的**社区**的桶 → 一种表示：渲染好的带 id 文本，或 `format=struct` 时只给数据；按权重排序、受 `budget` 封顶；无 engine = 空答案） | 实体（36）+ 事实（37） | 已落（2026-10-20） |
 | `GET /memories/{scope}/entities/{name}` | `GraphStore::entity_by_name`（名/别名精确入口；未知名字 404） | 实体（36） | 已落（2026-10-17） |
@@ -113,7 +119,7 @@ in-process 不是第二道门：`InProcessSurface` 在调用方进程内链接�
 | 轮首取投影（头部是 k10r 渲染的文本，格式由 gravity 配置给出；`struct` 被拒） | `MemorySurface::fetch_session` | `GET /channels/{c}/members/{m}/session?format=` | `ChannelStore::fetch_full` + `render::render_head` | 已落；签名不随指针裁决变动——读取是**那个成员**发出的动作（盖它的游标，答案也是它的投影） |
 | 轮次开启 / 追加 / 收尾——轮次号由存储在**第一次写入**时发（写的就是开启这一轮的那一行，即用户那句话），后续每一行都在这个号下写，轮次以一条 `kind = FINAL` 记录收尾、点明保留的**记录**，其余由存储收敛（ADR-0024） | `ChannelStore::append_opening` / `append` / `close_turn` | `POST /channels/{c}/messages`（不带 `turn_id` = 开启，带 = 追加）、`POST /channels/{c}/turns/{t}/close` | `MessageKey`、`kind::FINAL`、`Collection::purge` | 已落 |
 | 压缩落地（摘要 + 它本会选择的切点） | gravity 的尾分支（`compress`） | `POST /channels/{c}/members/{m}/checkpoint` | `ChannelStore::complete_checkpoint` | 2026-10-26 两侧都落（ADR-0017） |
-| 任务进度（一步一 task 行；读随轮首投影，完成在执行点写） | ADR-0003 §3/§4 | 读侧随 `GET /channels/{c}/members/{m}/session`；写侧尚无路由 | 任务顶点 + `task_links` 边，与事实同图 | 已声明——第三个接口面（ADR-0001）；gravity Phase 2.6 |
+| 任务进度（一步一 task 行；读随轮首投影，完成在执行点写） | ADR-0003 §3/§4 | 读侧随 `GET /channels/{c}/members/{m}/session`；任务门是 `POST /tasks/{scope}`、`POST /tasks/{scope}/{id}/move`、`GET /tasks/{scope}?state=` | 任务顶点 + `task_links` 边，与事实同图；状态单在 ns 44 | 2026-10-27 落地（ADR-0021） |
 | `recall_memory`——长期事实 | 工具面（2026-10-26 落地，gravity ADR-0004） | `POST /memories/{scope}/recall`（落点 + 着陆到的社区，已渲染）与 `GET /memories/{scope}/entities/{name}`（精确入口） | `GraphStore::recall` / `entity_by_name` | 图的门已落（2026-10-20）；工具面 2026-10-26 落地（gravity ADR-0004） |
 | `commit_memory`——写事实 | 工具面 | `POST /memories/{scope}` | `GraphStore::ingest(fact)` | 门已落（2026-10-17）；工具本身 2026-10-26 落地（gravity ADR-0004） |
 | `resolve_skills`——可选 skills 列表 | 工具面（2026-10-26 落地，gravity ADR-0004） | `POST /skills/{scope}/resolve`（ADR-0015） | `GraphStore::resolve_skills`——检索后只留 `skill` 这个 kind，退回 `by_kind` 面扫描 | 2026-10-26 落地；它列出的节点是 ADR-0015 的，怎么走是 gravity 的 |
@@ -148,14 +154,15 @@ k10r 的任何路由都不会成为 LLM 的工具目标，k10r 也从不回调�
 - **追加优先是**图**的规则；会话日志只追加**（ADR-0002）：凡
   承载知识或数据的表（节点/边行、权重、派生项、code 行）默认追加——无读改
   写竞态、可重放、坏派生只是一次重试——并在「禁令比更新本身更贵」的地方允许
-  修改。日志不属此列：它保持只追加，压缩点住在自己的表里，是指向某一条记录的
-  `(ts_ms, sub)` 指针。
+  修改。日志不是笼统的例外：ADR-0024 让一轮的行随跑随写、在轮次收尾时清掉冗余
+  行，删除集合被一个已经结束的轮次界住，未完成的轮次是 OPEN、投影跳过。压缩点住在
+  自己的表里，是指向某一条记录的 `(turn_id, ts_ms, sub)` 指针。
 - **调用方持时钟。** `ts_ms` / `sub` 随请求走；服务端从不分配
   （ADR-0008 §3）。任何新门都带同一条规则。
 - **一库两 keyspace，按写形态分**（每进程一个、一把锁）：`channel`
-  （ns 33/34——队列式，自带 LSM 树，压缩不拖别的表）与 `memory`（今天
-  35/36/37/38，之后是技能；32 是已撤的 flat 记忆）。新表加入它写形态所属的那个 keyspace；批不跨
-  keyspace。
+  （ns 33/34/39/41/42/45/46——日志以及它旁边的身份/关系表，自带 LSM 树，压缩不拖别的表）
+  与 `memory`（ns 35/36/37/43/44/47——code、图及其副表；32 是已撤的 flat 记忆；38 已撤）。
+  新表加入它写形态所属的那个 keyspace；批不跨 keyspace。
 - **gravity 自己讲 mem-server 的 wire，而且是两处**：`HttpSurface`
   （`crates/core/src/surface.rs`）与 booth 的 turn guest
   （`crates/booth/src/bin/turn.rs`，自己拼同样的 URL）——一份契约、两个调

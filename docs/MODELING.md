@@ -16,7 +16,7 @@ One entity class = one ns (OKM rule). Current state:
 | ns  | Entity        | Status                  | ADR      |
 |-----|---------------|-------------------------|----------|
 | 33  | Channel messages | Implemented (minimal slice, 2026-10-09; turn axis landed) | ADR-0008, ADR-0024 |
-| 34  | Checkpoint (channel pointer → summary + persona snapshot; the pointer names a turn, ADR-0024) | Implemented (minimal slice, 2026-10-09; turn axis landed) | ADR-0008, ADR-0024 |
+| 34  | Checkpoint (channel pointer → summary + the frozen head edge ids; the pointer names a turn, ADR-0024) | Implemented (minimal slice, 2026-10-09; turn axis landed) | ADR-0008, ADR-0024 |
 | 35  | Code (delivered scripts; sheet keyed `[scope][code_id][rev]`) | Implemented (bring-up slice, 2026-10-15; revisions 2026-10-31) | gravity ADR-0001/0003, ADR-0023 |
 | 36  | Entities (fact graph), including skills (`kind = skill`), tasks (`kind = task`) and code vertices (`kind = code`) | Implemented (2026-10-17; skills 2026-10-26; tasks 2026-10-27; code vertices 2026-10-31) | ADR-0010, ADR-0015, ADR-0021, ADR-0023 |
 | 37  | Facts (fact graph edges) | Implemented (2026-10-17) | ADR-0010 |
@@ -131,7 +131,7 @@ and nowhere else. Declared in
 
 **No member dimension, and no third table.** The two tables here belong to the
 CHANNEL, not to a reader: the checkpoint (the channel's pointer + that span's
-summary + the persona snapshot) and — only in the MULTI-PARTY shape — the read
+summary + the frozen head edge ids) and — only in the MULTI-PARTY shape — the read
 cursor. One log has no second compression subject: an agent's boundary moves with
 its long-term memory, and one channel has one voice, so a member segment could
 only be a constant, and a constant is not a dimension (ADR-0008 §2 and its Why
@@ -189,25 +189,29 @@ pub struct MessageKey {
 
 ### `CheckpointKey` / `CheckpointRow` (ns 34) — the channel's pointer
 
-- Key `[channel_id 8B][ts_ms 8B][sub 2B]` — the KEY IS THE POINTER: one row per
-  compression, naming the log record its summary ends at. Reads take the
-  HIGHEST-keyed row that carries a summary — byte order is `(ts, sub)` order, so
-  "the latest compression" is a key comparison, never a sort.
+- Key `[channel_id 8B][turn_id 8B][ts_ms 8B][sub 2B]` — the KEY IS THE POINTER: one
+  row per compression, naming the log record its summary ends at. The turn is in the
+  key because `(ts, sub)` stops being an address once two turns can be open
+  (ADR-0024 §7). Reads take the HIGHEST-keyed row that carries a summary — the key
+  order is the COVERAGE order, so "the latest compression" is a key comparison,
+  never a sort.
 - Row: `summary String` (EMPTY = a compression in flight; that row is what tells
-  the engine to propose nothing on the next read) and `prompt_snapshot String`
-  (the initial prompt / persona text as of that compression — stored, not
-  recomputed, so the context prefix stays byte-stable and the prompt cache
-  holds).
+  the engine to propose nothing on the next read — `SessionView::compressing`),
+  and the cut a pass WOULD have chosen as a label: `suggested_turn_id` /
+  `suggested_ts` / `suggested_sub` (all zero = none reported). The label changes
+  no coverage; it is training data and the range a `review` tail operation reads.
+- The frozen head — the edge ids the initial prompt / persona was assembled from
+  at that compression — rides the row's DYNAMIC segment under `head`, as an array
+  of wire keys. It is stored, not recomputed, so the context prefix stays
+  byte-stable and the prompt cache holds. The same segment carries `opened_ms`,
+  the store's clock that turns an empty summary into a LEASE: past one prompt-
+  cache lifetime an unlanded marker is dead and the span is proposed again, at
+  that same pointer — a late summary still lands on a row that covers exactly
+  what it summarizes.
 - Rows accumulate instead of overwriting: a span compressed twice writes its own
   rows at the same pointer (same read result, one wasted model call), and a
   summary returning for an EARLIER pointer lands below the newest row —
   invisible to reads, kept as free history, never deleted.
-- Two axes, deliberately separate (ADR-0024): the ROW carries the record's turn —
-  `(turn_id, ts_ms, sub)` — because `sub` breaks ties only inside a turn, so
-  `(ts_ms, sub)` stops being an address once two turns can be open; the KEY stays
-  `[channel][ts_ms][sub]`, ordering COMPRESSIONS by when they happened, so a turn
-  that compresses long after a newer one still lands where "latest = largest key"
-  expects it.
 
 ### `CursorKey` / `CursorRow` (ns 39)
 
@@ -237,13 +241,15 @@ pub struct MessageKey {
 `Projection { head, view }` — the head is the user node's incident facts
 (36/37), which the door renders per `?format=` before it goes on the wire.
 
-Not yet: threads, topic tags, the members table (ADR-0008/0009) — that table is
-what finally gives the cursor its people.
+Threads and topic tags are still unbuilt (ADR-0008: a thread is a parented
+sub-channel; a topic tag is an index entry over messages, never a container).
+The members table (ns 42) landed with ADR-0025, so the cursor's people exist.
 
 The CODE follows the model (2.6d-i/ii landed 2026-10-20): the key IS the pointer,
 nodes accumulate, `open_checkpoint` / `complete_checkpoint` are the two writes, ns 40
-is gone, and the head is the frozen edge-id set. What is still owed is the cursor's
-second segment (2.6d-iii: `ts_ms + sub`, and only the multi-party shape stores a row).
+is gone, and the head is the frozen edge-id set. The cursor is a CLOCK, not a
+position: `[channel][member] → read_at`, and the multi-party shape is the only one
+that stores a row.
 
 ## Structured log (ns 41) — diagnostics, no door
 

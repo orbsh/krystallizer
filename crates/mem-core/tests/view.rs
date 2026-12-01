@@ -252,7 +252,7 @@ fn the_head_is_frozen_at_the_compression() {
     };
     stores
         .channels
-        .open_checkpoint(7, verdict.checkpoint, &head_ids)
+        .open_checkpoint(7, verdict.checkpoint, &head_ids, 0)
         .unwrap();
     stores
         .channels

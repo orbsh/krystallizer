@@ -117,6 +117,25 @@ pub struct Verdict {
     pub max_gap_ms: Option<u64>,
 }
 
+/// The marker is a LEASE, not a latch. A node with an empty summary above the
+/// coverage point says "a compression is in flight" — but a summary that never
+/// lands (the model turn died, the process went away) would then silence the
+/// engine forever: the engine is the only proposer, and the marker is the
+/// only thing a landed summary clears. So the lease expires: past one prompt-
+/// cache lifetime the marker is dead, and the span is proposed again. A node
+/// with no clock at all predates the lease and is dead by definition.
+///
+/// The clock is the STORE's (`open_checkpoint` stamps it), not the caller's:
+/// this measures how long k10r's own in-flight work has been outstanding,
+/// which no caller can observe. That is the one place the caller-clock rule
+/// (ADR-0008 §3) does not apply — records, not bookkeeping.
+pub fn marker_expired(view: &SessionView, now_ms: u64, params: &Params) -> bool {
+    match view.compressing_since {
+        Some(opened) => now_ms.saturating_sub(opened) > params.cache_ttl_ms,
+        None => true,
+    }
+}
+
 /// Evaluate the policy for one projection read.
 ///
 /// `assembled_bytes` is the size of the context the caller is about to
@@ -129,14 +148,26 @@ pub struct Verdict {
 /// (no clock, no signal — the same discipline as recall's "no clock, no
 /// count").
 ///
-/// `None` = do not compress: too small, no signal fired, or the split
-/// would not advance past the current coverage point.
+/// `now_ms` is the store's clock, used only to age the in-flight marker.
+///
+/// `None` = do not compress: too small, no signal fired, the split
+/// would not advance past the current coverage point, or a live marker
+/// holds the span.
 pub fn evaluate(
     view: &SessionView,
     assembled_bytes: usize,
     idle_ms: Option<u64>,
+    now_ms: u64,
     params: &Params,
 ) -> Option<Verdict> {
+    if view.compressing && !marker_expired(view, now_ms, params) {
+        // A newer node without a summary exists above the coverage point: a
+        // compression is already in flight, and a second pass over the same span
+        // would be a wasted model call (ADR-0008 §4). The marker is the store's
+        // observation, not the caller's request — and a lease, so one that
+        // outlived its lifetime no longer holds the span.
+        return None;
+    }
     if view.increment.is_empty() || assembled_bytes < params.floor_bytes {
         return None;
     }
@@ -148,7 +179,14 @@ pub fn evaluate(
         (false, true) => Trigger::CacheClock,
         (true, true) => Trigger::Both,
     };
-    let (checkpoint, max_gap_ms) = split(view)?;
+    // A dead marker is re-proposed at ITS OWN pointer, not at a fresh split: the
+    // node names exactly what its summary covers, so a late summary from the
+    // attempt that looked lost lands on a row that describes it — never on a
+    // newer node that covers more records than the summary ever saw.
+    let (checkpoint, max_gap_ms) = match view.compressing_at {
+        Some(pointer) => (pointer, None),
+        None => split(view)?,
+    };
     Some(Verdict {
         checkpoint,
         trigger,

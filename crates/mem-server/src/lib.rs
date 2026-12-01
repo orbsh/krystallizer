@@ -683,6 +683,10 @@ impl SessionDto {
         compress: Option<mem_core::CompressionVerdict>,
         messages: Vec<ModelMessageDto>,
         owed: Option<String>,
+        // Whether the in-flight marker still holds the span. The DOOR decides:
+        // the marker is a lease, and only the door has the clock to age it
+        // (`mem_core::compress::marker_expired`).
+        compressing: bool,
     ) -> Self {
         let head = if format.renders_text() {
             HeadDto::Text(mem_core::render::render_head(&p.head, format))
@@ -724,7 +728,7 @@ impl SessionDto {
             coverage_sub: p.view.coverage.sub,
             summary: p.view.summary,
             owed,
-            compressing: p.view.compressing,
+            compressing,
             suggested_turn: p.view.suggested.turn_id,
             suggested_ts: p.view.suggested.ts_ms,
             suggested_sub: p.view.suggested.sub,
@@ -827,11 +831,17 @@ async fn fetch_session(
         .map_err(FactError::from)
         .map(|tasks| mem_core::tasks::render_owed(&tasks))?;
     let head_ids: Vec<Vec<u8>> = projection.head.iter().map(|fact| fact.key.wire()).collect();
-    let verdict =
-        mem_core::compress::evaluate(&projection.view, assembled, idle_ms, &state.compression);
+    let now = now_ms();
+    let verdict = mem_core::compress::evaluate(
+        &projection.view,
+        assembled,
+        idle_ms,
+        now,
+        &state.compression,
+    );
     if let Some(v) = &verdict {
         channels
-            .open_checkpoint(channel_id, v.checkpoint, &head_ids)
+            .open_checkpoint(channel_id, v.checkpoint, &head_ids, now)
             .map_err(FactError::internal)?;
     }
     // ADR-0011's first writer: the verdict is a decision, and decisions go to the
@@ -850,8 +860,15 @@ async fn fetch_session(
             .into_iter()
             .map(ModelMessageDto::from)
             .collect();
+    let compressing = projection.view.compressing
+        && !mem_core::compress::marker_expired(&projection.view, now, &state.compression);
     Ok(Json(SessionDto::new(
-        projection, format, verdict, messages, owed,
+        projection,
+        format,
+        verdict,
+        messages,
+        owed,
+        compressing,
     )))
 }
 

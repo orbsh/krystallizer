@@ -549,7 +549,7 @@ fn a_compression_opens_a_node_and_completes_it() {
     }
 
     store
-        .open_checkpoint(CH, at(2, 200, 0), &[vec![7, 8], vec![9]])
+        .open_checkpoint(CH, at(2, 200, 0), &[vec![7, 8], vec![9]], 0)
         .unwrap();
     let open_view = store.fetch_full(CH, m(1)).unwrap();
     assert_eq!(
@@ -595,7 +595,7 @@ fn nodes_accumulate_and_the_read_follows_the_newest_complete_one() {
         .append_checkpoint(CH, at(2, 200, 0), "first summary", &[vec![1]])
         .unwrap();
     store
-        .open_checkpoint(CH, at(3, 900, 0), &[vec![2]])
+        .open_checkpoint(CH, at(3, 900, 0), &[vec![2]], 0)
         .unwrap();
 
     let v = store.fetch_full(CH, m(1)).unwrap();
@@ -634,16 +634,30 @@ fn re_opening_the_same_pointer_is_the_same_node() {
     const CH: u64 = 1;
     say(&mut store, CH, 100, 0, role::USER, kind::TEXT, "m1");
     store
-        .open_checkpoint(CH, at(1, 100, 0), &[vec![5]])
+        .open_checkpoint(CH, at(1, 100, 0), &[vec![5]], 1_000)
         .unwrap();
     store
-        .open_checkpoint(CH, at(1, 100, 0), &[vec![5]])
+        .open_checkpoint(CH, at(1, 100, 0), &[vec![5]], 2_000)
         .unwrap();
+    // The second open is the same NODE, and it renews the lease: the store's
+    // clock on the marker is rewritten, or an expired marker could never be
+    // re-proposed.
+    let open = store.fetch_full(CH, m(1)).unwrap();
+    assert_eq!(
+        open.compressing_since,
+        Some(2_000),
+        "re-opening renews the lease"
+    );
+    assert_eq!(open.coverage, Pointer::NONE, "still one open node");
     assert_eq!(
         store.complete_checkpoint(CH, "once", None).unwrap(),
         Some(at(1, 100, 0))
     );
     let v = store.fetch_full(CH, m(1)).unwrap();
+    assert_eq!(
+        v.compressing_since, None,
+        "a landed marker carries no lease"
+    );
     assert_eq!(v.summary.as_deref(), Some("once"));
     assert!(!v.compressing, "one node, completed once");
 }
@@ -660,7 +674,7 @@ fn a_compression_records_the_cut_it_would_have_chosen() {
     }
 
     // The verdict split at 900 but the conversation really breaks after m2.
-    store.open_checkpoint(CH, at(4, 900, 0), &[]).unwrap();
+    store.open_checkpoint(CH, at(4, 900, 0), &[], 0).unwrap();
     assert_eq!(
         store
             .complete_checkpoint(CH, "m1..m3", Some(at(2, 200, 0)))
@@ -687,7 +701,7 @@ fn a_compression_records_the_cut_it_would_have_chosen() {
     for ts in [100, 200, 900] {
         say(&mut store, CH, ts, 0, role::USER, kind::TEXT, "x");
     }
-    store.open_checkpoint(CH, at(2, 200, 0), &[]).unwrap();
+    store.open_checkpoint(CH, at(2, 200, 0), &[], 0).unwrap();
     let past_end = store.complete_checkpoint(CH, "s", Some(at(3, 900, 0)));
     assert!(past_end.is_err(), "beyond the node: {past_end:?}");
     assert_eq!(
@@ -702,7 +716,7 @@ fn a_compression_records_the_cut_it_would_have_chosen() {
     // The NEXT node's span starts where the previous one closed, so a
     // suggestion reaching back into text the summary already covers is refused
     // just as one reaching past the node is.
-    store.open_checkpoint(CH, at(3, 900, 0), &[]).unwrap();
+    store.open_checkpoint(CH, at(3, 900, 0), &[], 0).unwrap();
     assert_eq!(
         store.open_span(CH).unwrap(),
         Some(mem_core::Span {

@@ -142,7 +142,15 @@ projection: [persona snapshot][summary] + [m5][m6][m7]
   Seeing a row newer than the current coverage that carries no summary, the
   engine proposes nothing on that read. The system runs without the marker
   too — compression is usually faster than the conversation — it only saves
-  one wasted request.
+  one wasted request. It is therefore a LEASE, not a latch: the node stores
+  the store's clock when it was opened, and a marker older than the prompt-cache
+  lifetime is treated as dead, so the span is proposed again — at the same
+  pointer, never at a fresh split, so a late summary from the attempt that
+  looked lost still lands on a row that covers exactly what it summarizes.
+  Without that, one summary that never lands (the turn died) would silence the
+  engine for good: the engine is the only proposer, and a landed summary is the
+  only thing that clears the marker. A marker written before the lease existed
+  carries no clock and is dead by the same rule.
 - **No member segment in the key.** A channel has ONE voice (§3's "one writer
   at a time" is the same fact stated differently), so a single log has no
   second compression subject; and an agent is not the holder of a fixed
