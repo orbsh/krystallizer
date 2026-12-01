@@ -34,6 +34,20 @@ An AI-native team has a different shape: people do not talk to each other. Each 
 
 This is also why k10r is shaped the way it is. The design was not "an assistant with memory"; it was a shared memory that several participants read through their own projections.
 
+### Organisations nest; isolation is strong between them, weak inside
+
+An organisation is a graph node (`team-{uuid}`) exactly as a person is, and its row (ns 48) carries only metadata — the identity and the name. Nesting is an ordinary fact: `team-{child} --PART_OF--> team-{parent}`, written and read like any other relation, so the org chart needs no vocabulary of its own. Two organisations with no such path between them are unrelated, which is what "a different organisation is a different entity" means once it is said in a graph. A person may belong to several — one employer is today's common case, not the shape the model fixes on: task-shaped work already forms standing partnerships, and a partnership is an organisation too. Membership is therefore per (person, organisation), never an attribute of the person.
+
+The visibility rule follows from what these groups are:
+
+- **Strong between organisations.** No read crosses from one to another, at any level of the datum.
+- **Weak inside one.** Once a datum entered an organisation it is visible to it. Inside, visibility is convenience (a channel's own line), not a wall — transparency is the thing being sold. A team of five that must administer a permission tree has bought bureaucracy, not memory.
+- **Superiors see downwards.** A member of an ancestor organisation sees what its descendants hold. That is the only asymmetry, and it is what makes "private" mean something: *one's peers do not see it*, not *nobody does*.
+
+So a datum's sensitivity is **one bit, not a ladder**: peer-visible or not. Both levels are visible to its author and to the ancestor chain. The default is OPEN — efficiency outranks secrecy, because this is a tool for teams and a core that silently withholds is worse than one that occasionally over-shares inside a group whose members talk to each other anyway.
+
+The store does not carry this yet: a fact records what it says, not who said it, so there is nothing to filter on. An author (`by`) on every fact, and a viewer on the read side, are the next landing (`PLAN`, Open).
+
 ## 5. What the memory core already carries
 
 The primitives are not the point — every competent harness has a loop, tools and a session. What differs is which of them are structural. In this store:
@@ -58,10 +72,7 @@ A plugin hung before the request receives a one-dimensional message array. Cover
 
 ## 8. What is not designed yet
 
-- **Teams have an identity and nothing else.** A team is a row (ns 48) with a uuid and a name, and a
-  channel can be about one (`subject_kind = "team"`). Who is IN a team is an ordinary fact, so
-  membership needs no schema of its own — but roles, inheritance, and who may read what are
-  undesigned, and nothing enforces visibility today.
+- **Teams have an identity, a visibility RULE, and no enforcement.** A team is a row (ns 48) with a uuid and a name, a node in the graph, and a channel can be about one. The visibility rule is written down (§4: organisations nest by ordinary facts; strong between organisations, weak inside; superiors see downwards; one bit of sensitivity; default open) — but a fact records what it says and not who said it, so nothing filters today. `by` on every fact and a viewer on the read side are the next landing (`PLAN`).
 - **No cross-member conflict resolution.** Facts are immutable and identity is a separate layer (ADR-0029, draft): a merge is an alias edge, identity resolves in three tiers, and `supersedes` exists only as a predicate in the vocabulary. "Two members believe incompatible things" is representable today; adjudicating it is not.
 - **No subscription, no push.** k10r never calls an executor — its only outbound client is embeddings (ADR-0007 as revised). Every trigger is pull-side: the compression verdict at the read, ADR-0009's passive interrupt as the cheap half-step whose judgment belongs to the executor. gravity's field-clock wake (ADR-0016) is armed by the executor after a read and can outlive eviction, but the store does not wake anyone.
 - **No background consolidation.** Dreaming/consolidation and document-to-graph population are explicitly deferred (`PLAN`, Open).
