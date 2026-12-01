@@ -51,7 +51,7 @@ One bit and no more, because this is a tool for teams and transparency is what i
 
 So sensitivity is **one bit, not a ladder**, and the default is open — efficiency outranks secrecy, because a core that silently withholds is worse than one that occasionally over-shares inside a group whose members talk to each other anyway.
 
-The store already carries the speaker (every fact's `by`, nil = the deployment) and that one bit (`vis`), but the READ side has no viewer, so nothing is filtered today: that is the next landing (`PLAN`, Open).
+The rule is enforced: every fact-returning read takes a `Viewer` (a member, or the deployment), the doors parse `?viewer=<member uuid>`, an invisible fact answers ABSENCE rather than a refusal, and a node whose facts the reader cannot see does not land. One hole remains, and it is a doorway rather than a rule: the chat projection (`fetch_full`) knows the member it serves but does not yet pass them down (`PLAN`, Open).
 
 ## 5. What the memory core already carries
 
@@ -77,7 +77,7 @@ A plugin hung before the request receives a one-dimensional message array. Cover
 
 ## 8. What is not designed yet
 
-- **Teams have an identity, a visibility RULE, and no enforcement.** A team is a row (ns 48) with a uuid and a name, a node in the graph, and a channel can be about one. The visibility rule is written down (§4: a scope IS an organisation; shared inside it; one bit of sensitivity, open by default; an external party gets its own scope, so the directory isolates rather than a marker on a row) — a fact now records its speaker (`by`) and that one bit (`vis`), but the read side has no viewer, so nothing filters today (`PLAN`).
+- **Teams have an identity, a visibility RULE, and no enforcement.** A team is a row (ns 48) with a uuid and a name, a node in the graph, and a channel can be about one. The visibility rule is written down (§4: a scope IS an organisation; shared inside it; one bit of sensitivity, open by default; an external party gets its own scope, so the directory isolates rather than a marker on a row) — and it is enforced: every fact-returning read takes a viewer, and an invisible fact answers absence. The chat projection is the one door that does not pass its member down yet (`PLAN`).
 - **No cross-member conflict resolution.** Facts are immutable and identity is a separate layer (ADR-0029, draft): a merge is an alias edge, identity resolves in three tiers, and `supersedes` exists only as a predicate in the vocabulary. "Two members believe incompatible things" is representable today; adjudicating it is not.
 - **No subscription, no push.** k10r never calls an executor — its only outbound client is embeddings (ADR-0007 as revised). Every trigger is pull-side: the compression verdict at the read, ADR-0009's passive interrupt as the cheap half-step whose judgment belongs to the executor. gravity's field-clock wake (ADR-0016) is armed by the executor after a read and can outlive eviction, but the store does not wake anyone.
 - **No background consolidation.** Dreaming/consolidation and document-to-graph population are explicitly deferred (`PLAN`, Open).

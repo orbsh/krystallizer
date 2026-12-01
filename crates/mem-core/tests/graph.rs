@@ -14,7 +14,7 @@
 )]
 
 use mem_core::graph::{
-    Assertion, FactTuple, GraphStore, IngestError, IngestOutcome, MergeReport, SplitReport,
+    Assertion, FactTuple, GraphStore, IngestError, IngestOutcome, MergeReport, SplitReport, Viewer,
     VIS_OPEN, VIS_PRIVATE,
 };
 use mem_core::{Embedder, EntityKey, EntityRow, Facts, RenderFormat, Uuid7, LITERAL_KIND};
@@ -174,6 +174,112 @@ fn edge_payload_layout_is_locked() {
         Facts::LAYOUT_VERSION,
         4,
         "the generation this layout belongs to"
+    );
+}
+
+/// The one visibility rule: an OPEN fact is for the scope, a PRIVATE one is for its author
+/// and for the deployment. Nothing else filters — not organisation, not department, not
+/// hierarchy — because a scope IS the organisation and a scope is shared.
+///
+/// An invisible fact answers ABSENCE, never a refusal: a 403 on a fact that exists would
+/// itself be a disclosure ("there is something here you may not read").
+#[test]
+fn a_private_fact_is_read_by_its_author_and_the_deployment_only() {
+    let dir = tempdir().unwrap();
+    let mut graph = GraphStore::open(dir.path()).unwrap();
+    let alice = "0190aaaa-0000-7000-8000-0000000000a1"
+        .parse::<Uuid7>()
+        .unwrap();
+    let bob = "0190aaaa-0000-7000-8000-0000000000b2"
+        .parse::<Uuid7>()
+        .unwrap();
+    let key = match graph
+        .ingest_as(1, &tuple(PIVOT), Assertion::by(alice).private())
+        .unwrap()
+    {
+        IngestOutcome::Linked { key } => key,
+        other => panic!("the first write links, got {other:?}"),
+    };
+
+    assert!(
+        graph
+            .fact_in_scope(1, &key, Viewer::member(alice))
+            .unwrap()
+            .is_some(),
+        "the author reads their own fact"
+    );
+    assert!(
+        graph
+            .fact_in_scope(1, &key, Viewer::member(bob))
+            .unwrap()
+            .is_none(),
+        "a peer does not, and cannot tell absence from refusal"
+    );
+    assert!(
+        graph
+            .fact_in_scope(1, &key, Viewer::DEPLOYMENT)
+            .unwrap()
+            .is_some(),
+        "the deployment reads what it holds"
+    );
+
+    // The doors that LIST facts agree with the door that names one.
+    assert!(
+        graph
+            .timeline(1, 10, Viewer::member(bob))
+            .unwrap()
+            .is_empty(),
+        "the timeline is not a back door"
+    );
+    assert_eq!(
+        graph.timeline(1, 10, Viewer::member(alice)).unwrap().len(),
+        1
+    );
+}
+
+/// A node whose facts this reader cannot SEE is not a landing: a bare name with nothing
+/// behind it is an invitation for the model to invent, the same reason a fact with a dead
+/// endpoint is not read at all. Visibility is applied before the cut, so `k` is k VISIBLE
+/// landings rather than k candidates minus what was dropped.
+#[test]
+fn a_landing_needs_a_fact_the_reader_can_see() {
+    let Some(engine) = local_embedder() else {
+        return;
+    };
+    let dir = tempdir().unwrap();
+    let mut graph = GraphStore::open(dir.path()).unwrap().with_embedder(engine);
+    let alice = "0190aaaa-0000-7000-8000-0000000000a1"
+        .parse::<Uuid7>()
+        .unwrap();
+    let bob = "0190aaaa-0000-7000-8000-0000000000b2"
+        .parse::<Uuid7>()
+        .unwrap();
+    graph
+        .ingest_as(1, &tuple(PIVOT), Assertion::by(alice).private())
+        .unwrap();
+
+    assert!(
+        graph
+            .retrieve(1, "galaxy_repo", 5, Viewer::member(bob))
+            .unwrap()
+            .is_empty(),
+        "the name is not a landing for somebody who may not see it"
+    );
+    // Both endpoints of the fact are named in the query's neighbourhood, so the count is
+    // not the claim — that the author still lands at all is.
+    assert!(
+        !graph
+            .retrieve(1, "galaxy_repo", 5, Viewer::member(alice))
+            .unwrap()
+            .is_empty(),
+        "the author still lands on it"
+    );
+    assert!(
+        !graph
+            .retrieve(1, "galaxy_repo", 5, Viewer::DEPLOYMENT)
+            .unwrap()
+            .is_empty(),
+        "and so does the deployment"
     );
 }
 
@@ -401,7 +507,7 @@ fn functional_relation_rewrites_the_incumbent() {
     // The declared faces follow the new payload, not both payloads: the time
     // face is keyed by `since`, which the rewrite moved, so a stale entry would
     // list this fact at the old year as well.
-    let timeline = graph.timeline(1, 50).unwrap();
+    let timeline = graph.timeline(1, 50, Viewer::DEPLOYMENT).unwrap();
     assert_eq!(
         timeline.iter().filter(|f| f.key == key).count(),
         1,
@@ -638,7 +744,9 @@ fn retrieval_lands_on_the_exact_node() {
         )
         .unwrap();
 
-    let seeds = graph.retrieve(1, "fjall_engine", 5).unwrap();
+    let seeds = graph
+        .retrieve(1, "fjall_engine", 5, Viewer::DEPLOYMENT)
+        .unwrap();
     assert!(!seeds.is_empty(), "an exact-name query lands");
     assert_eq!(seeds[0].name, "fjall_engine", "the exact node ranks first");
     assert!(
@@ -648,7 +756,13 @@ fn retrieval_lands_on_the_exact_node() {
     );
     assert_eq!(seeds[0].kind, "system", "the kind token rides the seed");
     // k bounds the answer.
-    assert_eq!(graph.retrieve(1, "fjall_engine", 1).unwrap().len(), 1);
+    assert_eq!(
+        graph
+            .retrieve(1, "fjall_engine", 1, Viewer::DEPLOYMENT)
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 /// The table is DERIVED state: a write drops it, and the next retrieval sees
@@ -668,7 +782,7 @@ fn retrieval_table_follows_writes() {
             &tuple(r#"["alpha","thing",{},"IS",{},"beta","thing",{}]"#),
         )
         .unwrap();
-    let first = graph.retrieve(1, "alpha", 5).unwrap();
+    let first = graph.retrieve(1, "alpha", 5, Viewer::DEPLOYMENT).unwrap();
     assert_eq!(first[0].name, "alpha");
 
     // A node created AFTER the table was built must be reachable.
@@ -678,7 +792,7 @@ fn retrieval_table_follows_writes() {
             &tuple(r#"["gamma","thing",{},"IS",{},"beta","thing",{}]"#),
         )
         .unwrap();
-    let seeds = graph.retrieve(1, "gamma", 5).unwrap();
+    let seeds = graph.retrieve(1, "gamma", 5, Viewer::DEPLOYMENT).unwrap();
     assert_eq!(seeds[0].name, "gamma", "the table was rebuilt, not stale");
 }
 
@@ -694,7 +808,10 @@ fn retrieval_without_an_engine_lands_nothing() {
             &tuple(r#"["alpha","thing",{},"IS",{},"beta","thing",{}]"#),
         )
         .unwrap();
-    assert!(graph.retrieve(1, "alpha", 5).unwrap().is_empty());
+    assert!(graph
+        .retrieve(1, "alpha", 5, Viewer::DEPLOYMENT)
+        .unwrap()
+        .is_empty());
     let (node_id, _) = graph.entity_by_name(1, "alpha").unwrap().unwrap();
     // ADR-0019: vectorless is "no side row", not an empty frame in the row.
     assert!(graph.node_vector(1, node_id).unwrap().is_none());
@@ -720,7 +837,15 @@ fn recall_returns_the_landed_community_as_text() {
 
     for query in ["fjall_engine", "storage_engine"] {
         let recall = graph
-            .recall(1, query, 1, None, 0, RenderFormat::Plaintext)
+            .recall(
+                1,
+                query,
+                1,
+                None,
+                0,
+                RenderFormat::Plaintext,
+                Viewer::DEPLOYMENT,
+            )
             .unwrap();
         assert_eq!(recall.seeds.len(), 1, "one seed for `{query}`");
         assert_eq!(
@@ -755,7 +880,15 @@ fn recall_returns_the_landed_community_as_text() {
     // An empty query is the legal "nothing landed": no seeds, no facts, no
     // text — never an error.
     let nothing = graph
-        .recall(1, "   ", 5, None, 0, RenderFormat::Plaintext)
+        .recall(
+            1,
+            "   ",
+            5,
+            None,
+            0,
+            RenderFormat::Plaintext,
+            Viewer::DEPLOYMENT,
+        )
         .unwrap();
     assert!(nothing.seeds.is_empty() && nothing.facts.is_empty());
     assert_eq!(
@@ -813,12 +946,16 @@ fn recall_counts_reads_and_orders_the_served_facts_by_weight() {
     let (beta, beta_row) = graph.entity_by_name(1, "beta").unwrap().unwrap();
     let alpha = graph.entity_by_name(1, "alpha").unwrap().unwrap().0;
     let gamma = graph.entity_by_name(1, "gamma").unwrap().unwrap().0;
-    let edge_a = graph.out_facts(1, alpha).unwrap()[0].key.clone();
-    let edge_b = graph.out_facts(1, gamma).unwrap()[0].key.clone();
+    let edge_a = graph.out_facts(1, alpha, Viewer::DEPLOYMENT).unwrap()[0]
+        .key
+        .clone();
+    let edge_b = graph.out_facts(1, gamma, Viewer::DEPLOYMENT).unwrap()[0]
+        .key
+        .clone();
 
     // A boosted fact is reached and it is the one ranked first.
     graph
-        .touch(1, &edge_b, mem_core::Touch::Tool, 2000)
+        .touch(1, &edge_b, mem_core::Touch::Tool, 2000, Viewer::DEPLOYMENT)
         .unwrap();
     let seed = mem_core::Seed {
         node_id: beta,
@@ -826,7 +963,9 @@ fn recall_counts_reads_and_orders_the_served_facts_by_weight() {
         name: beta_row.name,
         kind: "thing".into(),
     };
-    let facts = graph.expand(1, &[seed], Some(3000)).unwrap();
+    let facts = graph
+        .expand(1, &[seed], Some(3000), Viewer::DEPLOYMENT)
+        .unwrap();
     assert_eq!(facts.len(), 2);
     assert_eq!(
         facts[0].key, edge_b,
@@ -865,7 +1004,7 @@ fn the_deep_water_quadrant_earns_the_rarity_bonus() {
     let mut edge = Facts::default();
     for _ in 0..4 {
         edge = graph
-            .touch(1, &key, mem_core::Touch::Read, 2000)
+            .touch(1, &key, mem_core::Touch::Read, 2000, Viewer::DEPLOYMENT)
             .unwrap()
             .unwrap()
             .edge;
@@ -894,7 +1033,7 @@ fn the_deep_water_quadrant_earns_the_rarity_bonus() {
         };
     }
     let rewritten = graph
-        .touch(1, &key, mem_core::Touch::Read, 7000)
+        .touch(1, &key, mem_core::Touch::Read, 7000, Viewer::DEPLOYMENT)
         .unwrap()
         .unwrap()
         .edge;
@@ -917,7 +1056,13 @@ fn time_decay_is_charged_at_the_fold_it_elapsed_for() {
         r#"["alpha","thing",{},"IS",{"since":1000000},"beta","thing",{}]"#,
     );
     let edge = graph
-        .touch(1, &key, mem_core::Touch::Read, 1_000_000 + two_days)
+        .touch(
+            1,
+            &key,
+            mem_core::Touch::Read,
+            1_000_000 + two_days,
+            Viewer::DEPLOYMENT,
+        )
         .unwrap()
         .unwrap()
         .edge;
@@ -938,15 +1083,21 @@ fn a_touch_answers_none_for_an_unknown_edge_or_another_scope() {
         r#"["alpha","thing",{},"IS",{"since":1000},"beta","thing",{}]"#,
     );
     assert!(graph
-        .touch(1, &dangling(1, 900), mem_core::Touch::Tool, 2000)
+        .touch(
+            1,
+            &dangling(1, 900),
+            mem_core::Touch::Tool,
+            2000,
+            Viewer::DEPLOYMENT
+        )
         .unwrap()
         .is_none());
     assert!(graph
-        .touch(2, &key, mem_core::Touch::Tool, 2000)
+        .touch(2, &key, mem_core::Touch::Tool, 2000, Viewer::DEPLOYMENT)
         .unwrap()
         .is_none());
     assert!(graph
-        .touch(1, &key, mem_core::Touch::Tool, 2000)
+        .touch(1, &key, mem_core::Touch::Tool, 2000, Viewer::DEPLOYMENT)
         .unwrap()
         .is_some());
 }
@@ -1009,7 +1160,15 @@ fn the_answer_is_budgeted_and_states_the_elision() {
     }
 
     let capped = graph
-        .recall(1, "alpha", 1, None, 2, RenderFormat::Plaintext)
+        .recall(
+            1,
+            "alpha",
+            1,
+            None,
+            2,
+            RenderFormat::Plaintext,
+            Viewer::DEPLOYMENT,
+        )
         .unwrap();
     assert_eq!(capped.shown, 2, "the budget caps the shown facts");
     assert_eq!(capped.total, 3, "the community still holds all three");
@@ -1023,7 +1182,15 @@ fn the_answer_is_budgeted_and_states_the_elision() {
     // The elided lines are the LOWEST-weight ones, and lifting the budget
     // shows the rest: the same corpus answers the same way.
     let full = graph
-        .recall(1, "alpha", 1, None, 0, RenderFormat::Plaintext)
+        .recall(
+            1,
+            "alpha",
+            1,
+            None,
+            0,
+            RenderFormat::Plaintext,
+            Viewer::DEPLOYMENT,
+        )
         .unwrap();
     assert_eq!(full.shown, 3);
     assert_eq!(full.total, 3);
@@ -1038,7 +1205,15 @@ fn the_answer_is_budgeted_and_states_the_elision() {
     // ONE representation per answer: `struct` carries the data and NO text —
     // the consumer that assembles the answer asks for it in this form.
     let structured = graph
-        .recall(1, "alpha", 1, None, 0, RenderFormat::Struct)
+        .recall(
+            1,
+            "alpha",
+            1,
+            None,
+            0,
+            RenderFormat::Struct,
+            Viewer::DEPLOYMENT,
+        )
         .unwrap();
     assert!(structured.text.is_none(), "struct renders no text at all");
     assert_eq!(
@@ -1140,7 +1315,7 @@ fn top_by_weight_ranks_the_scope_and_stops_at_k() {
         .unwrap();
 
     let base: Vec<EdgeKey> = graph
-        .scope_facts(1)
+        .scope_facts(1, Viewer::DEPLOYMENT)
         .unwrap()
         .iter()
         .map(|fact| fact.key.clone())
@@ -1148,13 +1323,25 @@ fn top_by_weight_ranks_the_scope_and_stops_at_k() {
     assert_eq!(base.len(), 3);
     // Boost one of them: a touch folds new counters into the weight.
     graph
-        .touch(1, &base[1], mem_core::Touch::Write, 5_000)
+        .touch(
+            1,
+            &base[1],
+            mem_core::Touch::Write,
+            5_000,
+            Viewer::DEPLOYMENT,
+        )
         .unwrap();
     graph
-        .touch(1, &base[1], mem_core::Touch::Write, 6_000)
+        .touch(
+            1,
+            &base[1],
+            mem_core::Touch::Write,
+            6_000,
+            Viewer::DEPLOYMENT,
+        )
         .unwrap();
 
-    let top = graph.top_by_weight(1, 2).unwrap();
+    let top = graph.top_by_weight(1, 2, Viewer::DEPLOYMENT).unwrap();
     assert_eq!(top.len(), 2, "k bounds the result");
     assert_eq!(
         top[0].key, base[1],
@@ -1172,11 +1359,14 @@ fn top_by_weight_ranks_the_scope_and_stops_at_k() {
         "the ranking is the scope's own three edges"
     );
     assert_eq!(
-        graph.top_by_weight(2, 1).unwrap().len(),
+        graph.top_by_weight(2, 1, Viewer::DEPLOYMENT).unwrap().len(),
         1,
         "a scope only ever sees its own facts"
     );
-    assert!(graph.top_by_weight(1, 0).unwrap().is_empty());
+    assert!(graph
+        .top_by_weight(1, 0, Viewer::DEPLOYMENT)
+        .unwrap()
+        .is_empty());
 }
 
 /// PLAN 4c: a fact may name ANOTHER fact by its ADDRESS in its props — the
@@ -1236,9 +1426,12 @@ fn a_fact_can_point_at_another_fact_and_nothing_validates_the_pointer() {
     );
 
     // Following the pointer is the deterministic read, and a dangling one is a miss.
-    assert!(graph.fact_in_scope(1, &detail).unwrap().is_some());
     assert!(graph
-        .fact_in_scope(1, &dangling(1, 999_999))
+        .fact_in_scope(1, &detail, Viewer::DEPLOYMENT)
+        .unwrap()
+        .is_some());
+    assert!(graph
+        .fact_in_scope(1, &dangling(1, 999_999), Viewer::DEPLOYMENT)
         .unwrap()
         .is_none());
 }
@@ -1276,7 +1469,10 @@ fn the_three_entrances_need_no_query() {
 
     // Entity-anchored: everything that touches `a` comes back, and it comes back
     // FIRST — the community's other facts, if any, follow it.
-    let anchored = graph.anchored(1, a).expect("a is a node").unwrap();
+    let anchored = graph
+        .anchored(1, a, Viewer::DEPLOYMENT)
+        .expect("a is a node")
+        .unwrap();
     assert_eq!(anchored.node_id, a);
     let touch_a: Vec<EdgeKey> = anchored
         .facts
@@ -1300,29 +1496,42 @@ fn the_three_entrances_need_no_query() {
         "the anchor's facts lead the answer"
     );
     assert!(
-        graph.anchored(1, 999_999).unwrap().is_none(),
+        graph
+            .anchored(1, 999_999, Viewer::DEPLOYMENT)
+            .unwrap()
+            .is_none(),
         "no node, no anchored read"
     );
 
     // Temporal: `since` is the order — newest first, no search involved.
-    let timeline = graph.timeline(1, 3).unwrap();
+    let timeline = graph.timeline(1, 3, Viewer::DEPLOYMENT).unwrap();
     let sinces: Vec<u64> = timeline.iter().map(|f| f.edge.since).collect();
     assert_eq!(sinces, vec![30, 20, 10], "learned order, newest first");
-    assert!(graph.timeline(1, 0).unwrap().is_empty());
+    assert!(graph.timeline(1, 0, Viewer::DEPLOYMENT).unwrap().is_empty());
 
     // Causal: hop by hop over ONE predicate, cycle-safe and hop-bounded.
-    let chain = graph.chain(1, a, "LEADS_TO", 5).unwrap();
+    let chain = graph
+        .chain(1, a, "LEADS_TO", 5, Viewer::DEPLOYMENT)
+        .unwrap();
     let depths: Vec<usize> = chain.iter().map(|hop| hop.depth).collect();
     assert_eq!(depths, vec![0, 1, 2], "a → b → c → a closes the loop");
     assert_eq!(chain[0].fact.key, a_leads_b);
     assert_eq!(chain[1].fact.key, b_leads_c);
     assert_eq!(chain[2].fact.key, c_leads_a);
     assert!(
-        graph.chain(1, a, "LEADS_TO", 2).unwrap().len() <= 2,
+        graph
+            .chain(1, a, "LEADS_TO", 2, Viewer::DEPLOYMENT)
+            .unwrap()
+            .len()
+            <= 2,
         "the hop bound is a bound"
     );
     assert!(
-        graph.chain(1, a, "PREFERS", 3).unwrap().len() == 1,
+        graph
+            .chain(1, a, "PREFERS", 3, Viewer::DEPLOYMENT)
+            .unwrap()
+            .len()
+            == 1,
         "only the named predicate is followed"
     );
 }
@@ -1346,9 +1555,20 @@ fn the_scope_is_denormalized_onto_the_row_and_a_rewrite_keeps_it() {
     else {
         panic!("first fact links");
     };
-    assert_eq!(graph.fact_in_scope(7, &key).unwrap().unwrap().edge.scope, 7);
+    assert_eq!(
+        graph
+            .fact_in_scope(7, &key, Viewer::DEPLOYMENT)
+            .unwrap()
+            .unwrap()
+            .edge
+            .scope,
+        7
+    );
     assert!(
-        graph.fact_in_scope(8, &key).unwrap().is_none(),
+        graph
+            .fact_in_scope(8, &key, Viewer::DEPLOYMENT)
+            .unwrap()
+            .is_none(),
         "the copy agrees with the endpoints, which is what the face depends on"
     );
 
@@ -1364,11 +1584,17 @@ fn the_scope_is_denormalized_onto_the_row_and_a_rewrite_keeps_it() {
         panic!("a functional relation rewrites");
     };
     assert_ne!(again, key, "a different tail is a different head");
-    let view = graph.fact_in_scope(7, &again).unwrap().unwrap();
+    let view = graph
+        .fact_in_scope(7, &again, Viewer::DEPLOYMENT)
+        .unwrap()
+        .unwrap();
     assert_eq!(view.edge.scope, 7, "the copy rides the row that stands");
     assert_eq!(view.dst.name, "box_b", "the endpoints are the new ones");
     assert!(
-        graph.fact_in_scope(7, &key).unwrap().is_none(),
+        graph
+            .fact_in_scope(7, &key, Viewer::DEPLOYMENT)
+            .unwrap()
+            .is_none(),
         "the incumbent's row went with its head"
     );
 }
@@ -1392,7 +1618,7 @@ fn the_timeline_skips_other_scopes_on_a_scope_blind_face() {
         )
         .unwrap();
 
-    let timeline = graph.timeline(1, 10).unwrap();
+    let timeline = graph.timeline(1, 10, Viewer::DEPLOYMENT).unwrap();
     assert_eq!(timeline.len(), 1, "only scope 1's fact");
     assert_eq!(timeline[0].edge.scope, 1);
 }
@@ -1424,7 +1650,7 @@ fn a_rewrite_does_not_leave_the_fact_in_the_ranking_twice() {
         };
     }
 
-    let top = graph.top_by_weight(1, 10).unwrap();
+    let top = graph.top_by_weight(1, 10, Viewer::DEPLOYMENT).unwrap();
     let ids: Vec<EdgeKey> = top.iter().map(|fact| fact.key.clone()).collect();
     assert_eq!(ids, vec![key], "one fact, one entry: {ids:?}");
 }
@@ -1514,7 +1740,7 @@ fn an_unregistered_user_reference_is_refused_and_creates_nothing() {
         Err(IngestError::Refused(_))
     ));
     assert!(
-        graph.scope_facts(1).unwrap().is_empty(),
+        graph.scope_facts(1, Viewer::DEPLOYMENT).unwrap().is_empty(),
         "a refused fact lands nothing"
     );
 }
@@ -1569,7 +1795,7 @@ fn the_vector_lives_beside_the_row_and_outlives_a_prop_merge() {
         Some(&before),
         "the vector was persisted in its own table"
     );
-    let landed = graph.retrieve(1, "alpha", 5).unwrap();
+    let landed = graph.retrieve(1, "alpha", 5, Viewer::DEPLOYMENT).unwrap();
     assert_eq!(landed[0].name, "alpha", "and retrieval rebuilds from it");
 }
 
@@ -1623,7 +1849,7 @@ fn a_merge_leaves_no_landing_on_the_name_it_removed() {
     let (alice, _) = graph.entity_by_name(1, "alice").unwrap().unwrap();
     let (carol, _) = graph.entity_by_name(1, "carol").unwrap().unwrap();
     assert_eq!(
-        graph.retrieve(1, "alice", 1).unwrap()[0].node_id,
+        graph.retrieve(1, "alice", 1, Viewer::DEPLOYMENT).unwrap()[0].node_id,
         alice,
         "the name lands before the merge"
     );
@@ -1631,7 +1857,7 @@ fn a_merge_leaves_no_landing_on_the_name_it_removed() {
     graph.merge(1, alice, carol).unwrap();
     assert!(
         graph
-            .retrieve(1, "alice", 5)
+            .retrieve(1, "alice", 5, Viewer::DEPLOYMENT)
             .unwrap()
             .iter()
             .all(|seed| seed.node_id != alice),
@@ -1703,7 +1929,7 @@ fn a_merge_moves_edges_carries_payloads_and_drops_duplicates() {
     );
 
     // The survivor holds what moved, with the payload the edge carried.
-    let facts = graph.out_facts(1, carol).unwrap();
+    let facts = graph.out_facts(1, carol, Viewer::DEPLOYMENT).unwrap();
     let works_at = facts
         .iter()
         .find(|fact| fact.kind == "WORKS_AT")
@@ -1773,7 +1999,7 @@ fn a_split_moves_the_named_edges_and_leaves_the_rest() {
         .expect("the split declared the new entity");
     assert_eq!(created, report.created, "and answers its own id");
     assert_eq!(row.kind.as_str(), Some("company"));
-    let moved = graph.out_facts(1, created).unwrap();
+    let moved = graph.out_facts(1, created, Viewer::DEPLOYMENT).unwrap();
     assert_eq!(moved.len(), 1, "exactly the edge it was given");
     assert_eq!(moved[0].kind, "IMPLEMENTS");
     assert_eq!(
@@ -1782,7 +2008,7 @@ fn a_split_moves_the_named_edges_and_leaves_the_rest() {
     );
 
     // The source keeps what was not named — and no longer has the moved edge.
-    let left = graph.out_facts(1, source).unwrap();
+    let left = graph.out_facts(1, source, Viewer::DEPLOYMENT).unwrap();
     assert_eq!(left.len(), 1, "one edge stayed");
     assert_eq!(left[0].kind, "ACQUIRED_BY");
 

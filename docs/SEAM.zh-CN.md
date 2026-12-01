@@ -93,13 +93,15 @@ analysis 类的门读；它永不在消费者的回合路径上，也永不作�
 
 ### 1b. 分析 API——`/graph`
 
+**下面每一个以事实作答的门都接受 `?viewer=<成员 uuid>`**（2026-12-01）。缺省是**部署**——scope 的运营者，看得到它持有的一切，所以既有调用方的行为一字不变。给了就是某一个成员，只适用那一条规则：开放的事实在 scope 内可见，`vis = 0` 的私人事实只有作者与部署可见。看不见的事实答**缺席**（具名事实 404，列表里不出现），绝不答拒绝——「这里有你不能读的东西」本身就是泄露。落点上的 `?viewer=` 还决定**什么可以落点**：读者看不见其任何一条事实的节点，根本不作为落点。这一层过滤里没有组织、没有层级：scope 就是组织，所以外部对端靠「没有这个 scope」隔离。
+
 | 门（HTTP） | mem-core 原语 | 表（ns） | 状态 |
 |---|---|---|---|
-| `GET /graph/{scope}` | `GraphStore::scope_entities` + `scope_facts`（一个 scope 作为节点 + 连边——渲染方的批量读；节点带 `community_id`） | 实体（36）+ 事实（37） | 已落（2026-10-17） |
-| `POST /graph/{scope}/search`（body：`{q, k}` 的数组） | `GraphStore::retrieve`（**只有落点**：节点向量、内积、0.35 地板；无 engine = 200 + `[]`）——`recall` 回答之前做的那一步 | 实体（36） | 已落（2026-10-19） |
-| `GET /graph/{scope}/entities/{node_id}/edges` | `GraphStore::out_facts`（一跳，两端都已解析）——检视用；调用方要自己组更深的走法也从这里起步 | 事实（37）+ 实体（36） | 已落（2026-10-17） |
+| `GET /graph/{scope}?viewer=` | `GraphStore::scope_entities` + `scope_facts`（一个 scope 作为节点 + 连边——渲染方的批量读；节点带 `community_id`） | 实体（36）+ 事实（37） | 已落（2026-10-17） |
+| `POST /graph/{scope}/search?viewer=`（body：`{q, k}` 的数组） | `GraphStore::retrieve`（**只有落点**：节点向量、内积、0.35 地板；无 engine = 200 + `[]`）——`recall` 回答之前做的那一步；读者看不见其任何事实的节点不落点 | 实体（36） | 已落（2026-10-19）；读者（2026-12-01） |
+| `GET /graph/{scope}/entities/{node_id}/edges?viewer=` | `GraphStore::out_facts`（一跳，两端都已解析）——检视用；调用方要自己组更深的走法也从这里起步 | 事实（37）+ 实体（36） | 已落（2026-10-17）；读者（2026-12-01） |
 | `GET /graph/{scope}/entities/{node_id}/anchored` | `GraphStore::anchored`——实体锚定入口（PLAN 4b）：先给碰这个节点的边，再接它的 `community_id` 切片，权重降序；未知节点 404 | 实体（36）+ 事实（37） | 已落（2026-10-20） |
-| `GET /graph/{scope}/timeline?k=` | `GraphStore::timeline`——时间入口：该 scope 的事实按 `since` 排，最新在前，走 `by_since` 面（该面不带 scope：别的 scope 的键跳过） | 事实（37） | 已落（2026-10-20） |
+| `GET /graph/{scope}/timeline?k=&viewer=` | `GraphStore::timeline`——时间入口：该 scope 的事实按 `since` 排，最新在前，走 `by_since` 面（该面不带 scope：别的 scope 的键跳过） | 事实（37） | 已落（2026-10-20） |
 | `GET /graph/{scope}/chain?from=&kind=&hops=` | `GraphStore::chain`——因果入口：沿一个具名谓词逐跳，防环、有界；每行的 `depth` 就是行走的顺序 | 事实（37）+ 实体（36） | 已落（2026-10-20） |
 | `GET /graph/{scope}/facts/{edge_id}` | `GraphStore::fact_in_scope`——**确定性**读：写返回的那个 `edge_id` 直接读回来，没有查询、没有向量；scope 与边自身的端点核对，所以别的 scope 的 id 是 404（这正是参考链接的地址）。答案带断言的 `by`（`null` = 部署自己）与 `vis`（`1` 开放 / `0` 私人）——规则若读不到它的输入，就还不算规则 | 事实（37） | 已落（2026-10-20）；说话人（2026-12-01） |
 | `DELETE /graph/{scope}/facts/{edge_id}` | `GraphStore::withdraw`（okm 的 `unlink`：行与全部派生面条目在**一个**批里删净；204，或 id 在本 scope 不存在时 404） | 事实（37） | 已落（2026-10-20） |

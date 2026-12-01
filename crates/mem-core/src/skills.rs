@@ -271,12 +271,13 @@ impl GraphStore {
         scope: u64,
         query: &str,
         limit: usize,
+        viewer: crate::graph::Viewer,
     ) -> Result<Vec<SkillCandidate>, IngestError> {
         let limit = limit.clamp(1, MAX_LIMIT);
         // Over-fetch: the graph holds facts and literals too, so a query that
         // lands k nodes lands fewer than k skills. 4× is enough without asking
         // the index for the whole corpus.
-        let seeds = self.retrieve(scope, query, limit * 4)?;
+        let seeds = self.retrieve(scope, query, limit * 4, viewer)?;
         let mut out: Vec<SkillCandidate> = Vec::new();
         for seed in seeds {
             if seed.kind != SKILL_KIND {

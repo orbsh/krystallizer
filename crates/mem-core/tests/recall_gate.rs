@@ -22,7 +22,7 @@
     clippy::panic_in_result_fn
 )]
 
-use mem_core::graph::{FactTuple, GraphStore};
+use mem_core::graph::{FactTuple, GraphStore, Viewer};
 use mem_core::{KrystallizerConfig, LANDING_FLOOR};
 use std::path::Path;
 use std::sync::Arc;
@@ -104,7 +104,9 @@ fn recall_gate_on_a_fixed_query_set() {
     let mut misses: Vec<String> = Vec::new();
     let mut min_true_score = f32::MAX;
     for (query, expected) in QUERIES {
-        let seeds = graph.retrieve(1, query, 3).expect("retrieval runs");
+        let seeds = graph
+            .retrieve(1, query, 3, Viewer::DEPLOYMENT)
+            .expect("retrieval runs");
         let names: Vec<&str> = seeds.iter().map(|s| s.name.as_str()).collect();
         if names.first() == Some(expected) {
             at1 += 1;
@@ -154,7 +156,9 @@ fn recall_gate_on_a_fixed_query_set() {
     );
 
     // The legal "nothing landed": an off-corpus query lands nothing.
-    let nothing = graph.retrieve(1, OFF_CORPUS, 5).expect("retrieval runs");
+    let nothing = graph
+        .retrieve(1, OFF_CORPUS, 5, Viewer::DEPLOYMENT)
+        .expect("retrieval runs");
     assert!(
         nothing.is_empty(),
         "off-corpus query landed {:?} — the floor is too permissive",

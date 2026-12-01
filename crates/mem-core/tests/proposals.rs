@@ -10,6 +10,7 @@
 )]
 
 use mem_core::graph::GraphStore;
+use mem_core::graph::Viewer;
 use mem_core::proposals::{ProposalDecl, ProposalRead, PROPOSAL_KIND};
 use mem_core::skills::{SkillDecl, SkillRead, DEFAULT_LIMIT};
 
@@ -140,7 +141,7 @@ fn promotion_copies_the_steps_into_a_real_skill() {
     // And the resolver now answers it — the proposal became visible only by the
     // human's act (kind face, no engine needed).
     let resolved = graph
-        .resolve_skills(1, "fetch and format", DEFAULT_LIMIT)
+        .resolve_skills(1, "fetch and format", DEFAULT_LIMIT, Viewer::DEPLOYMENT)
         .unwrap();
     assert_eq!(resolved.len(), 1);
     assert_eq!(resolved[0].name, "fetch-then-format");
@@ -153,7 +154,7 @@ fn a_proposal_is_invisible_to_the_resolver_until_it_is_promoted() {
 
     graph.propose(1, &walk("4+7", 1_000)).unwrap();
     let before = graph
-        .resolve_skills(1, "fetch and format", DEFAULT_LIMIT)
+        .resolve_skills(1, "fetch and format", DEFAULT_LIMIT, Viewer::DEPLOYMENT)
         .unwrap();
     assert!(
         before.is_empty(),

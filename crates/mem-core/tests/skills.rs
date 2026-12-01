@@ -10,7 +10,7 @@
     clippy::panic_in_result_fn
 )]
 
-use mem_core::graph::{FactTuple, GraphStore};
+use mem_core::graph::{FactTuple, GraphStore, Viewer};
 use mem_core::skills::{
     SkillDecl, SkillRead, SkillTouchOutcome, TouchPhase, CALLS_FIELD, DEFAULT_LIMIT, MAX_LIMIT,
     PRECONDITIONS_FIELD, SKILL_KIND, STEPS_FIELD,
@@ -143,7 +143,7 @@ fn without_an_engine_the_resolver_scans_the_kind() {
         .unwrap();
 
     let all = graph
-        .resolve_skills(1, "anything at all", DEFAULT_LIMIT)
+        .resolve_skills(1, "anything at all", DEFAULT_LIMIT, Viewer::DEPLOYMENT)
         .unwrap();
     let names: Vec<&str> = all.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, vec!["github-issues", "post-to-slack", "read-a-pdf"]);
@@ -156,12 +156,16 @@ fn without_an_engine_the_resolver_scans_the_kind() {
         "the steps ride along: deciding needs to see what the skill would do"
     );
 
-    let cut = graph.resolve_skills(1, "anything", 2).unwrap();
+    let cut = graph
+        .resolve_skills(1, "anything", 2, Viewer::DEPLOYMENT)
+        .unwrap();
     assert_eq!(cut.len(), 2, "the limit is honoured");
 
     // The clamp is the core's, not the door's: a caller cannot ask for the
     // whole corpus by naming a huge limit.
-    let clamped = graph.resolve_skills(1, "anything", 10_000).unwrap();
+    let clamped = graph
+        .resolve_skills(1, "anything", 10_000, Viewer::DEPLOYMENT)
+        .unwrap();
     assert!(clamped.len() <= MAX_LIMIT);
 }
 
@@ -192,7 +196,7 @@ fn with_an_engine_the_query_lands_on_the_skill_that_says_it() {
         .unwrap();
 
     let hits = graph
-        .resolve_skills(1, "open issues in a github repo", 2)
+        .resolve_skills(1, "open issues in a github repo", 2, Viewer::DEPLOYMENT)
         .unwrap();
     assert!(!hits.is_empty(), "the query lands on something");
     assert_eq!(hits[0].name, "github-issues");
@@ -227,7 +231,9 @@ fn experience_is_an_ordinary_fact_about_the_skill() {
     // The same node, not a second one: resolution found the declared skill.
     let (again, _) = graph.entity_by_name(1, "github-issues").unwrap().unwrap();
     assert_eq!(again, landed.node_id);
-    let facts = graph.out_facts(1, landed.node_id).unwrap();
+    let facts = graph
+        .out_facts(1, landed.node_id, Viewer::DEPLOYMENT)
+        .unwrap();
     assert_eq!(facts.len(), 1);
     assert_eq!(facts[0].kind, "WORKED_ON");
 

@@ -1863,3 +1863,82 @@ async fn a_write_states_its_speaker_and_the_fact_answers_with_it() {
         assert_eq!(response.status(), 400, "`{bad}` is the caller's mistake");
     }
 }
+
+/// The read side has a viewer: `?viewer=<member uuid>`. A fact its author marked private
+/// answers the author and the deployment, and is ABSENT for a peer — 404, not 403, because
+/// a refusal would confirm that something is there.
+#[tokio::test]
+async fn a_private_fact_is_absent_for_a_peer_and_present_for_its_author() {
+    let (base, _dir) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let alice = "0190aaaa-0000-7000-8000-0000000000a1";
+    let bob = "0190aaaa-0000-7000-8000-0000000000b2";
+
+    let landed: Vec<serde_json::Value> = client
+        .post(format!("{base}/memories/1?by={alice}&vis=private"))
+        .json(&json!([[
+            "private_note",
+            "note",
+            {},
+            "MENTIONS",
+            {},
+            "thing",
+            "thing",
+            {}
+        ]]))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let key = landed[0]["key"].as_str().unwrap().to_string();
+
+    let as_alice = client
+        .get(format!("{base}/graph/1/facts/{key}?viewer={alice}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(as_alice.status(), 200, "the author reads their own fact");
+
+    let as_bob = client
+        .get(format!("{base}/graph/1/facts/{key}?viewer={bob}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(as_bob.status(), 404, "a peer gets absence, not a refusal");
+
+    let as_deployment = client
+        .get(format!("{base}/graph/1/facts/{key}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(as_deployment.status(), 200, "no viewer = the deployment");
+
+    // A LISTING door agrees with the doorway that names one fact.
+    let timeline: Vec<serde_json::Value> = client
+        .get(format!("{base}/graph/1/timeline?k=10&viewer={bob}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(timeline.is_empty(), "the timeline is not a back door");
+    let timeline: Vec<serde_json::Value> = client
+        .get(format!("{base}/graph/1/timeline?k=10&viewer={alice}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(timeline.len(), 1);
+
+    let bad = client
+        .get(format!("{base}/graph/1/facts/{key}?viewer=not-a-uuid"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400, "a typo names the value it rejected");
+}

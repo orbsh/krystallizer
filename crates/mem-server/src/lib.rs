@@ -1803,13 +1803,14 @@ async fn fetch_skill(
 async fn resolve_skills(
     State(state): State<Arc<MemState>>,
     Path(scope): Path<u64>,
+    Query(who): Query<ViewerQuery>,
     Json(body): Json<ResolveSkills>,
 ) -> Result<Json<Vec<SkillCandidateDto>>, FactError> {
     let mut graph = state.graph.lock().await;
     let limit = body.limit.unwrap_or(DEFAULT_LIMIT);
     Ok(Json(
         graph
-            .resolve_skills(scope, &body.query, limit)
+            .resolve_skills(scope, &body.query, limit, who.parse()?)
             .map_err(FactError::from)?
             .into_iter()
             .map(|candidate| SkillCandidateDto {
@@ -2206,11 +2207,46 @@ impl AssertedQuery {
     }
 }
 
+/// Who is reading: `?viewer=<member uuid>`, optional.
+///
+/// Absent is the DEPLOYMENT (the operator of the scope), which sees everything it holds —
+/// that is what keeps every existing caller and every operator tool working unchanged.
+/// Present is one member: a fact the author marked private is then visible only to them.
+/// A scope is the trust boundary, so an outside party is isolated by not having this
+/// scope at all, not by this parameter.
+#[derive(Deserialize, Default)]
+pub struct ViewerQuery {
+    pub viewer: Option<String>,
+}
+
+impl ViewerQuery {
+    fn parse(&self) -> Result<mem_core::graph::Viewer, FactError> {
+        parse_viewer(self.viewer.as_deref())
+    }
+}
+
+/// The one parse of a `viewer` value, shared by every door that takes one.
+fn parse_viewer(raw: Option<&str>) -> Result<mem_core::graph::Viewer, FactError> {
+    match raw {
+        None | Some("") => Ok(mem_core::graph::Viewer::DEPLOYMENT),
+        Some(raw) => raw
+            .parse::<mem_core::Uuid7>()
+            .map(mem_core::graph::Viewer::member)
+            .map_err(|_| FactError {
+                error: format!("`{raw}` is not a member id (a uuid)"),
+                status: StatusCode::BAD_REQUEST,
+            }),
+    }
+}
+
 /// The retrieval door's query: `?q=<text>&k=<n>` — `k` defaults to 10.
 #[derive(Deserialize)]
 pub struct FactSearchQuery {
     #[serde(default = "default_seed_count")]
     pub k: usize,
+    /// Who is reading (absent = the deployment). See [`ViewerQuery`].
+    #[serde(default)]
+    pub viewer: Option<String>,
 }
 
 /// `GET /graph/{scope}/chain`'s query: where the chain starts, which predicate it
@@ -2221,6 +2257,9 @@ pub struct ChainQuery {
     pub from: u64,
     pub kind: String,
     pub hops: usize,
+    /// Who is reading (absent = the deployment). See [`ViewerQuery`].
+    #[serde(default)]
+    pub viewer: Option<String>,
 }
 
 /// `GET /graph/{scope}/entities/{node_id}/anchored` — one node's memory, with the
@@ -2265,6 +2304,9 @@ impl From<mem_core::graph::ChainHop> for ChainHopDto {
 pub struct TopQuery {
     #[serde(default = "default_seed_count")]
     pub k: usize,
+    /// Who is reading (absent = the deployment). See [`ViewerQuery`].
+    #[serde(default)]
+    pub viewer: Option<String>,
 }
 
 /// The recall door's query: the landing query, the seed count, and the
@@ -2281,6 +2323,9 @@ pub struct RecallQuery {
     /// keeps the rendered text at a few hundred tokens; `budget=0` lifts it.
     #[serde(default = "default_budget")]
     pub budget: usize,
+    /// Who is reading (absent = the deployment). See [`ViewerQuery`].
+    #[serde(default)]
+    pub viewer: Option<String>,
     /// The answer's representation (ADR-0010 §5); absent = `plaintext`.
     pub format: Option<String>,
 }
@@ -2326,10 +2371,13 @@ async fn search_facts(
     Query(query): Query<FactSearchQuery>,
     Json(queries): Json<Vec<String>>,
 ) -> Result<Json<Vec<Vec<SeedDto>>>, FactError> {
+    let viewer = parse_viewer(query.viewer.as_deref())?;
     let mut graph = state.graph.lock().await;
     let mut answers = Vec::with_capacity(queries.len());
     for q in &queries {
-        let seeds = graph.retrieve(scope, q, query.k).map_err(FactError::from)?;
+        let seeds = graph
+            .retrieve(scope, q, query.k, viewer)
+            .map_err(FactError::from)?;
         answers.push(
             seeds
                 .into_iter()
@@ -2352,9 +2400,14 @@ async fn search_facts(
 async fn anchored_entity(
     State(state): State<Arc<MemState>>,
     Path((scope, node_id)): Path<(u64, u64)>,
+    Query(who): Query<ViewerQuery>,
 ) -> axum::response::Response {
+    let viewer = match who.parse() {
+        Ok(viewer) => viewer,
+        Err(e) => return e.into_response(),
+    };
     let mut graph = state.graph.lock().await;
-    match graph.anchored(scope, node_id) {
+    match graph.anchored(scope, node_id, viewer) {
         Ok(Some(anchored)) => Json(AnchoredDto::from(anchored)).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => FactError::from(e).into_response(),
@@ -2371,7 +2424,7 @@ async fn timeline_facts(
     let mut graph = state.graph.lock().await;
     Ok(Json(
         graph
-            .timeline(scope, query.k)
+            .timeline(scope, query.k, parse_viewer(query.viewer.as_deref())?)
             .map_err(FactError::from)?
             .into_iter()
             .map(FactViewDto::from)
@@ -2389,7 +2442,13 @@ async fn chain_facts(
     let mut graph = state.graph.lock().await;
     Ok(Json(
         graph
-            .chain(scope, query.from, &query.kind, query.hops)
+            .chain(
+                scope,
+                query.from,
+                &query.kind,
+                query.hops,
+                parse_viewer(query.viewer.as_deref())?,
+            )
             .map_err(FactError::from)?
             .into_iter()
             .map(ChainHopDto::from)
@@ -2404,12 +2463,17 @@ async fn chain_facts(
 async fn fetch_fact(
     State(state): State<Arc<MemState>>,
     Path((scope, key)): Path<(u64, String)>,
+    Query(who): Query<ViewerQuery>,
 ) -> axum::response::Response {
+    let viewer = match who.parse() {
+        Ok(viewer) => viewer,
+        Err(e) => return e.into_response(),
+    };
     let mut graph = state.graph.lock().await;
     let Some(key) = graph.key_of_hex(&key) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match graph.fact_in_scope(scope, &key) {
+    match graph.fact_in_scope(scope, &key, viewer) {
         Ok(Some(fact)) => Json(FactViewDto::from(fact)).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => FactError::from(e).into_response(),
@@ -2525,7 +2589,7 @@ async fn top_facts(
     let mut graph = state.graph.lock().await;
     Ok(Json(
         graph
-            .top_by_weight(scope, query.k)
+            .top_by_weight(scope, query.k, parse_viewer(query.viewer.as_deref())?)
             .map_err(FactError::from)?
             .into_iter()
             .map(FactViewDto::from)
@@ -2543,13 +2607,14 @@ async fn recall_facts(
     Query(query): Query<RecallQuery>,
     Json(queries): Json<Vec<String>>,
 ) -> Result<Json<Vec<RecallDto>>, FactError> {
+    let viewer = parse_viewer(query.viewer.as_deref())?;
     let format = parse_format(query.format.as_deref())?;
     let structured = !format.renders_text();
     let mut graph = state.graph.lock().await;
     let mut answers = Vec::with_capacity(queries.len());
     for q in &queries {
         let recall = graph
-            .recall(scope, q, query.k, query.ts_ms, query.budget, format)
+            .recall(scope, q, query.k, query.ts_ms, query.budget, format, viewer)
             .map_err(FactError::from)?;
         answers.push(RecallDto {
             format: format.name(),
@@ -2590,13 +2655,18 @@ pub struct TouchFact {
 async fn touch_fact(
     State(state): State<Arc<MemState>>,
     Path((scope, key)): Path<(u64, String)>,
+    Query(who): Query<ViewerQuery>,
     Json(body): Json<TouchFact>,
 ) -> axum::response::Response {
+    let viewer = match who.parse() {
+        Ok(viewer) => viewer,
+        Err(e) => return e.into_response(),
+    };
     let mut graph = state.graph.lock().await;
     let Some(key) = graph.key_of_hex(&key) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match graph.touch(scope, &key, mem_core::Touch::Tool, body.ts_ms) {
+    match graph.touch(scope, &key, mem_core::Touch::Tool, body.ts_ms, viewer) {
         Ok(Some(view)) => Json(FactViewDto::from(view)).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => FactError::from(e).into_response(),
@@ -2692,11 +2762,13 @@ async fn fetch_entity(
 async fn list_entity_edges(
     State(state): State<Arc<MemState>>,
     Path((scope, node_id)): Path<(u64, u64)>,
+    Query(who): Query<ViewerQuery>,
 ) -> Result<Json<Vec<FactViewDto>>, FactError> {
+    let viewer = who.parse()?;
     let mut graph = state.graph.lock().await;
     Ok(Json(
         graph
-            .out_facts(scope, node_id)
+            .out_facts(scope, node_id, viewer)
             .map_err(FactError::from)?
             .into_iter()
             .map(FactViewDto::from)
@@ -2784,7 +2856,9 @@ async fn viz_vendor() -> impl IntoResponse {
 async fn fetch_graph(
     State(state): State<Arc<MemState>>,
     Path(scope): Path<u64>,
+    Query(who): Query<ViewerQuery>,
 ) -> Result<Json<GraphDto>, FactError> {
+    let viewer = who.parse()?;
     let mut graph = state.graph.lock().await;
     let mut nodes: Vec<GraphNodeDto> = Vec::new();
     for (node_id, row) in graph.scope_entities(scope).map_err(FactError::from)? {
@@ -2813,7 +2887,7 @@ async fn fetch_graph(
         });
     }
     let links: Vec<GraphLinkDto> = graph
-        .scope_facts(scope)
+        .scope_facts(scope, viewer)
         .map_err(FactError::from)?
         .into_iter()
         .map(|fact| GraphLinkDto {

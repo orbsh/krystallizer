@@ -451,6 +451,43 @@ impl Assertion {
     }
 }
 
+/// Who is reading.
+///
+/// `None` is the DEPLOYMENT — the operator of a scope: it wrote and restored what is
+/// there, and it sees private facts because it is the one who can be trusted with the
+/// corpus as a whole. `Some(member)` is a person in that scope.
+///
+/// There is nothing else to resolve. A scope is the trust boundary (a team, or a service
+/// and one of its external parties), so an outside party is isolated by not having this
+/// scope, not by a filter; inside, one bit of sensitivity is the whole rule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Viewer(Option<Uuid7>);
+
+impl Viewer {
+    /// The operator of the scope: sees everything it holds.
+    pub const DEPLOYMENT: Viewer = Viewer(None);
+
+    /// One member of the scope.
+    pub fn member(member: Uuid7) -> Self {
+        Viewer(Some(member))
+    }
+
+    /// The member, when this reader is one.
+    pub fn as_member(&self) -> Option<Uuid7> {
+        self.0
+    }
+
+    /// The rule, in one place: an open fact is for the scope; a private one is for its
+    /// author and for the deployment. Authoring with no speaker (the deployment) is
+    /// therefore open to the deployment, which is the same reader.
+    pub fn sees(&self, fact: &Facts) -> bool {
+        match self.0 {
+            None => true,
+            Some(me) => fact.vis == VIS_OPEN || fact.by == me,
+        }
+    }
+}
+
 /// A fresh fact row: counters and clocks at zero, the ring fully unused.
 /// Hand-written (not derived) because `#[ok_len(8)]` needs the ring padded from
 /// the FIRST encode — a derived `Default` would hand back an empty `Vector` and
@@ -1550,6 +1587,17 @@ impl GraphStore {
     /// name — never an error: the edge is truth even if its node row was
     /// removed).
     pub fn fact_view(&mut self, key: &EdgeKey) -> Result<Option<FactView>, IngestError> {
+        self.fact_view_as(key, Viewer::DEPLOYMENT)
+    }
+
+    /// `fact_view`, as somebody. Invisible is ABSENCE, not an error: a reader who cannot
+    /// see a fact is in the same position as a reader looking at a fact that is not
+    /// there, and telling them apart would make the 404 itself a disclosure.
+    pub fn fact_view_as(
+        &mut self,
+        key: &EdgeKey,
+        viewer: Viewer,
+    ) -> Result<Option<FactView>, IngestError> {
         let mut facts = self.facts();
         let Some(body) = facts
             .get_edge(key)
@@ -1557,6 +1605,9 @@ impl GraphStore {
         else {
             return Ok(None);
         };
+        if !viewer.sees(&Facts::decode_payload(&body.payload)) {
+            return Ok(None);
+        }
         let Some(kind) = facts
             .predicate_vocab_name(body.predicate_vocab_id)
             .map_err(|e| IngestError::Storage(e.to_string()))?
@@ -1752,6 +1803,7 @@ impl GraphStore {
         &mut self,
         scope: u64,
         key: &EdgeKey,
+        viewer: Viewer,
     ) -> Result<Option<FactView>, IngestError> {
         let Some(body) = self
             .facts()
@@ -1763,7 +1815,7 @@ impl GraphStore {
         if EntityKey::decode(&body.src.pkey).scope != scope {
             return Ok(None);
         }
-        self.fact_view(key)
+        self.fact_view_as(key, viewer)
     }
 
     /// Withdraw one fact: its row and every derived face entry in ONE batch
@@ -1796,7 +1848,12 @@ impl GraphStore {
     /// and `in_edges`), so the cost follows the NODE's degree, never the scope's
     /// size. This is the entity-anchored entrance (PLAN 4b): a caller holding an
     /// entity id gets its facts without a query, an embedding, or a landing.
-    pub fn neighbours(&mut self, scope: u64, node_id: u64) -> Result<Vec<FactView>, IngestError> {
+    pub fn neighbours(
+        &mut self,
+        scope: u64,
+        node_id: u64,
+        viewer: Viewer,
+    ) -> Result<Vec<FactView>, IngestError> {
         let node = self.node_ref(scope, node_id);
         let mut keys = self
             .facts()
@@ -1807,7 +1864,7 @@ impl GraphStore {
                 .in_edges(&node)
                 .map_err(|e| IngestError::Storage(e.to_string()))?,
         );
-        self.views_of(keys)
+        self.views_of(keys, viewer)
     }
 
     /// One node's anchored memory (PLAN 4b): the facts that touch it, heaviest
@@ -1816,12 +1873,17 @@ impl GraphStore {
     /// community yet (a fresh row) answers its own neighbourhood and nothing
     /// else. A node with no edges, or one whose facts are not in a cluster yet,
     /// answers its own neighbourhood and nothing more.
-    pub fn anchored(&mut self, scope: u64, node_id: u64) -> Result<Option<Anchored>, IngestError> {
+    pub fn anchored(
+        &mut self,
+        scope: u64,
+        node_id: u64,
+        viewer: Viewer,
+    ) -> Result<Option<Anchored>, IngestError> {
         // Presence is the answer's precondition: an unknown node anchors nothing.
         if self.entity(scope, node_id)?.is_none() {
             return Ok(None);
         }
-        let own = self.neighbours(scope, node_id)?;
+        let own = self.neighbours(scope, node_id, viewer)?;
         let mut seen: HashSet<EdgeKey> = own.iter().map(|f| f.key.clone()).collect();
         let mut facts = own;
         // The node's community is the one its facts belong to (okm ADR-0066);
@@ -1914,7 +1976,12 @@ impl GraphStore {
     /// scope-prefixed time face (`by_scope_since`) would remove that, and it is
     /// the same declaration shape as `by_scope_weight` — worth it only when a
     /// scope carries enough facts for the skip to matter.
-    pub fn timeline(&mut self, scope: u64, limit: usize) -> Result<Vec<FactView>, IngestError> {
+    pub fn timeline(
+        &mut self,
+        scope: u64,
+        limit: usize,
+        viewer: Viewer,
+    ) -> Result<Vec<FactView>, IngestError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -1925,7 +1992,7 @@ impl GraphStore {
         let keys: Vec<EdgeKey> = self.face_keys::<BySince>(&[], BY_SINCE_FIELDS)?;
         let mut out = Vec::new();
         for key in keys.into_iter().rev() {
-            let Some(fact) = self.fact_view(&key)? else {
+            let Some(fact) = self.fact_view_as(&key, viewer)? else {
                 continue;
             };
             if fact.edge.scope != scope {
@@ -1950,6 +2017,7 @@ impl GraphStore {
         from: u64,
         kind: &str,
         max_hops: usize,
+        viewer: Viewer,
     ) -> Result<Vec<ChainHop>, IngestError> {
         let mut out: Vec<ChainHop> = Vec::new();
         let mut visited: HashSet<u64> = HashSet::new();
@@ -1960,7 +2028,7 @@ impl GraphStore {
             for node_id in frontier {
                 let keys = self.typed_out(scope, node_id, kind)?;
                 for key in keys {
-                    let Some(view) = self.fact_view(&key)? else {
+                    let Some(view) = self.fact_view_as(&key, viewer)? else {
                         continue;
                     };
                     out.push(ChainHop {
@@ -1986,7 +2054,11 @@ impl GraphStore {
 
     /// Deduplicate heads and order them weight-descending, ties by head — the
     /// ordering every read that shows facts uses (ADR-0005).
-    fn views_of(&mut self, keys: Vec<EdgeKey>) -> Result<Vec<FactView>, IngestError> {
+    fn views_of(
+        &mut self,
+        keys: Vec<EdgeKey>,
+        viewer: Viewer,
+    ) -> Result<Vec<FactView>, IngestError> {
         let mut seen = HashSet::new();
         let mut facts: Vec<FactView> = Vec::with_capacity(keys.len());
         for key in keys {
@@ -1995,7 +2067,7 @@ impl GraphStore {
             }
             // A key that names no edge is absence (the face outlived its row);
             // a store that cannot answer is not, and it propagates.
-            if let Some(fact) = self.fact_view(&key)? {
+            if let Some(fact) = self.fact_view_as(&key, viewer)? {
                 facts.push(fact);
             }
         }
@@ -2017,7 +2089,12 @@ impl GraphStore {
     /// O(scope rows). The keys belong to one scope by construction, which is why
     /// the scope is a denormalized field on the row: a face cannot be probed by
     /// something the index does not carry.
-    pub fn top_by_weight(&mut self, scope: u64, k: usize) -> Result<Vec<FactView>, IngestError> {
+    pub fn top_by_weight(
+        &mut self,
+        scope: u64,
+        k: usize,
+        viewer: Viewer,
+    ) -> Result<Vec<FactView>, IngestError> {
         if k == 0 {
             return Ok(Vec::new());
         }
@@ -2030,7 +2107,7 @@ impl GraphStore {
         // rows, never the scope.
         for key in keys.into_iter().rev().take(k) {
             // A face entry whose row is gone is absence, never a failure.
-            if let Some(fact) = self.fact_view(&key)? {
+            if let Some(fact) = self.fact_view_as(&key, viewer)? {
                 facts.push(fact);
             }
         }
@@ -2047,12 +2124,17 @@ impl GraphStore {
     /// traversal the read face serves. `out_edges` is the traversal
     /// currency (untyped, no dictionary involved); each id is then read
     /// back as a whole fact.
-    pub fn out_facts(&mut self, scope: u64, node_id: u64) -> Result<Vec<FactView>, IngestError> {
+    pub fn out_facts(
+        &mut self,
+        scope: u64,
+        node_id: u64,
+        viewer: Viewer,
+    ) -> Result<Vec<FactView>, IngestError> {
         let keys = self.out_edges(scope, node_id)?;
         let mut facts = Vec::with_capacity(keys.len());
         for key in keys {
             // A key that names no edge is absence, never a failure.
-            if let Some(fact) = self.fact_view(&key)? {
+            if let Some(fact) = self.fact_view_as(&key, viewer)? {
                 facts.push(fact);
             }
         }
@@ -2102,7 +2184,11 @@ impl GraphStore {
     /// then edge order. Each edge is reached exactly once — `ingest`
     /// creates both endpoints in the scope it was called with, so an
     /// edge's source is always in this list.
-    pub fn scope_facts(&mut self, scope: u64) -> Result<Vec<FactView>, IngestError> {
+    pub fn scope_facts(
+        &mut self,
+        scope: u64,
+        viewer: Viewer,
+    ) -> Result<Vec<FactView>, IngestError> {
         let nodes: Vec<u64> = self
             .scope_entities(scope)?
             .into_iter()
@@ -2110,7 +2196,7 @@ impl GraphStore {
             .collect();
         let mut facts = Vec::new();
         for node_id in nodes {
-            facts.extend(self.out_facts(scope, node_id)?);
+            facts.extend(self.out_facts(scope, node_id, viewer)?);
         }
         Ok(facts)
     }
@@ -2126,6 +2212,7 @@ impl GraphStore {
         scope: u64,
         query: &str,
         k: usize,
+        viewer: Viewer,
     ) -> Result<Vec<Seed>, IngestError> {
         let Some(engine) = self.embedder.clone() else {
             // No engine attached: no query vector can exist, so nothing
@@ -2148,22 +2235,78 @@ impl GraphStore {
         if table.index.is_empty() || table.index.dim() != q.len() {
             return Ok(Vec::new());
         }
-        Ok(table
+        // The ranking is the index's; VISIBILITY is applied BEFORE the cut, so a reader's
+        // `k` is k visible landings. Filtering after the take would answer fewer than asked
+        // for whenever a fact the reader cannot see happened to hold a slot.
+        let ranked: Vec<(_, f32, String, String)> = table
             .index
             .search(&q, table.index.live())
             .into_iter()
             .filter(|(_, dist2)| *dist2 <= LANDING_DIST2)
-            .take(k)
             .filter_map(|(key, dist2)| {
                 let (name, kind) = table.rows.get(&key)?;
-                Some(Seed {
-                    node_id: u64::from_be_bytes(key.as_slice().try_into().ok()?),
-                    score: 1.0 - dist2 / 2.0,
-                    name: name.clone(),
-                    kind: kind.clone(),
-                })
+                Some((key.clone(), dist2, name.clone(), kind.clone()))
             })
-            .collect())
+            .collect();
+        let mut seeds: Vec<Seed> = Vec::with_capacity(k.min(ranked.len()));
+        for (key, dist2, name, kind) in ranked {
+            let Ok(bytes) = <[u8; 8]>::try_from(key.as_slice()) else {
+                continue;
+            };
+            let node_id = u64::from_be_bytes(bytes);
+            // A node whose facts this reader cannot SEE is not a landing. A bare name with
+            // nothing behind it is an invitation for the model to invent — the same reason
+            // a fact whose endpoint row is gone is not read at all.
+            if !self.has_visible_fact(scope, node_id, viewer)? {
+                continue;
+            }
+            seeds.push(Seed {
+                node_id,
+                score: 1.0 - dist2 / 2.0,
+                name,
+                kind,
+            });
+            if seeds.len() == k {
+                break;
+            }
+        }
+        Ok(seeds)
+    }
+
+    /// Whether any fact touching the node is visible to this reader — the landing's
+    /// question, answered by reading edges and stopping at the first that passes.
+    ///
+    /// It is asked of the node, not of the query, because the rule is about what a reader
+    /// may see, and a node's identity is its facts: no visible fact means, for this reader,
+    /// no node.
+    fn has_visible_fact(
+        &mut self,
+        scope: u64,
+        node_id: u64,
+        viewer: Viewer,
+    ) -> Result<bool, IngestError> {
+        let mut keys = self.out_edges(scope, node_id)?;
+        keys.extend(self.in_edges(scope, node_id)?);
+        // A node with no facts at all is not hiding anything: its content IS its row (a
+        // skill is exactly that — put_skill writes the row and no edge). The rule is aimed at
+        // the node whose facts exist and are invisible, because for this reader it is a bare
+        // name with a story it may not hear.
+        if keys.is_empty() {
+            return Ok(true);
+        }
+        let facts = self.facts();
+        for key in keys {
+            let Some(body) = facts
+                .get_edge(&key)
+                .map_err(|e| IngestError::Storage(e.to_string()))?
+            else {
+                continue;
+            };
+            if viewer.sees(&Facts::decode_payload(&body.payload)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Landing + the landed COMMUNITY (ADR-0010 §5): the query lands, the
@@ -2184,6 +2327,7 @@ impl GraphStore {
     /// re-folded (ADR-0005); the shown set is re-ordered by the new weight.
     /// Without a clock the answer is identical except that nothing is
     /// counted — a read nobody stamped is not a read.
+    #[allow(clippy::too_many_arguments)] // the answer's shape IS this wide
     pub fn recall(
         &mut self,
         scope: u64,
@@ -2192,8 +2336,9 @@ impl GraphStore {
         ts_ms: Option<u64>,
         budget: usize,
         format: RenderFormat,
+        viewer: Viewer,
     ) -> Result<Recall, IngestError> {
-        let seeds = self.retrieve(scope, query, k)?;
+        let seeds = self.retrieve(scope, query, k, viewer)?;
         let mut communities: Vec<u64> = Vec::new();
         for seed in &seeds {
             // A seed's communities are the clusters of the edges that touch it
@@ -2254,7 +2399,7 @@ impl GraphStore {
                     // a read: the count is a by-product of serving, not part of
                     // the answer (ADR-0018). The view below is still the one
                     // built from the row as it was.
-                    if let Ok(Some(served)) = self.bump_view(&view.key, Touch::Read, now) {
+                    if let Ok(Some(served)) = self.bump_view(&view.key, Touch::Read, now, viewer) {
                         *view = served;
                     }
                 }
@@ -2296,6 +2441,7 @@ impl GraphStore {
         scope: u64,
         seeds: &[Seed],
         ts_ms: Option<u64>,
+        viewer: Viewer,
     ) -> Result<Vec<FactView>, IngestError> {
         let mut seen = HashSet::new();
         let mut facts = Vec::new();
@@ -2310,11 +2456,11 @@ impl GraphStore {
                 // serving, so a failed count answers the fact as it stands
                 // rather than failing the read (ADR-0018).
                 let view = match ts_ms {
-                    Some(now) => match self.bump_view(&key, Touch::Read, now) {
+                    Some(now) => match self.bump_view(&key, Touch::Read, now, viewer) {
                         Ok(served) => served,
-                        Err(_) => self.fact_view(&key)?,
+                        Err(_) => self.fact_view_as(&key, viewer)?,
                     },
-                    None => self.fact_view(&key)?,
+                    None => self.fact_view_as(&key, viewer)?,
                 };
                 if let Some(view) = view {
                     facts.push(view);
@@ -2340,6 +2486,7 @@ impl GraphStore {
         key: &EdgeKey,
         kind: Touch,
         now: u64,
+        viewer: Viewer,
     ) -> Result<Option<FactView>, IngestError> {
         let Some(body) = self
             .facts()
@@ -2351,7 +2498,7 @@ impl GraphStore {
         if EntityKey::decode(&body.src.pkey).scope != scope {
             return Ok(None);
         }
-        self.bump_view(key, kind, now)
+        self.bump_view(key, kind, now, viewer)
     }
 
     /// The shared write half of a touch: decode the edge, bump the counter,
@@ -2369,6 +2516,7 @@ impl GraphStore {
         key: &EdgeKey,
         kind: Touch,
         now: u64,
+        viewer: Viewer,
     ) -> Result<Option<FactView>, IngestError> {
         let mut facts = self.facts();
         let Some(body) = facts
@@ -2383,7 +2531,13 @@ impl GraphStore {
         else {
             return Ok(None);
         };
-        let edge = Facts::decode_payload(&body.payload).touched(kind, now);
+        let stored = Facts::decode_payload(&body.payload);
+        // A fact this reader cannot see is not served AND not counted: the touch is a
+        // by-product of serving, and nobody was served here.
+        if !viewer.sees(&stored) {
+            return Ok(None);
+        }
+        let edge = stored.touched(kind, now);
         let head = EdgeHead {
             src: body.src.clone(),
             dst: body.dst.clone(),
@@ -3953,7 +4107,10 @@ mod stale_id_tests {
         );
         let (bob, _) = graph.entity_by_name(1, "bob").unwrap().unwrap();
         assert!(
-            graph.neighbours(1, bob).unwrap().is_empty(),
+            graph
+                .neighbours(1, bob, Viewer::DEPLOYMENT)
+                .unwrap()
+                .is_empty(),
             "and no read path resurrects it from the other end"
         );
         // The ref itself still answers: the filter is at the fact door, not a panic.
