@@ -17,7 +17,7 @@
 )]
 
 use mem_core::channel::{kind, role};
-use mem_core::graph::FactTuple;
+use mem_core::graph::{Assertion, FactTuple};
 use mem_core::view::{assemble, role_name, Projection, DEFAULT_SCOPE};
 use mem_core::{open_service, ServiceStores};
 
@@ -449,4 +449,62 @@ fn the_head_comes_from_every_member_of_the_channel() {
     );
     assert_eq!(p.head[0].dst.name, "美式");
     assert_eq!(p.head[1].dst.name, "拿铁");
+}
+
+/// The head is filtered by the READER (2026-12-01): `assemble` is handed the member it serves,
+/// so a private fact reaches its author and nobody else — the same channel answers two members
+/// differently, and neither of them names a viewer to get it.
+#[test]
+fn a_private_fact_reaches_only_its_author_in_the_projection() {
+    let (_d, mut stores) = open();
+    let scope = DEFAULT_SCOPE;
+    for member in [m(10), m(11)] {
+        stores
+            .channels
+            .join(7, member, None, mem_core::member_role::HUMAN, 0)
+            .unwrap();
+    }
+    let n10 = mem_core::channel::member_node(m(10));
+    let n11 = mem_core::channel::member_node(m(11));
+    stores
+        .graph
+        .ingest_as(
+            scope,
+            &tuple(&format!(
+                r#"["{n10}","person",{{}},"PREFERS",{{}},"美式","drink",{{}}]"#
+            )),
+            Assertion::by(m(10)).private(),
+        )
+        .unwrap();
+    stores
+        .graph
+        .ingest_as(
+            scope,
+            &tuple(&format!(
+                r#"["{n11}","person",{{}},"PREFERS",{{}},"拿铁","drink",{{}}]"#
+            )),
+            Assertion::by(m(11)),
+        )
+        .unwrap();
+
+    let as_author = assemble(&mut stores.channels, &mut stores.graph, 7, m(10), scope).unwrap();
+    let as_peer = assemble(&mut stores.channels, &mut stores.graph, 7, m(11), scope).unwrap();
+    let drinks = |p: &Projection| {
+        p.head
+            .iter()
+            .map(|fact| fact.dst.name.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(
+        drinks(&as_author),
+        ["拿铁".to_string(), "美式".to_string()]
+            .into_iter()
+            .collect(),
+        "the author sees their own private fact and the open one"
+    );
+    assert_eq!(
+        drinks(&as_peer),
+        ["拿铁".to_string()].into_iter().collect(),
+        "the peer sees only what is open"
+    );
 }

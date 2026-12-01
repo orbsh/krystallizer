@@ -23,6 +23,7 @@
 //! the graph's own reads (ADR-0003).
 
 use crate::channel::{member_role, role, ChannelStore, SessionView};
+use crate::graph::Viewer;
 use crate::graph::{FactView, GraphStore, IngestError};
 use okm_core::Uuid7;
 use std::collections::BTreeSet;
@@ -121,13 +122,19 @@ pub fn assemble(
                 let Some(key) = graph.key_of_wire(wire) else {
                     continue;
                 };
-                if let Some(fact) = graph.fact_view(&key)? {
+                if let Some(fact) = graph.fact_view_as(&key, Viewer::member(member_id))? {
                     head.push(fact);
                 }
             }
             head
         }
-        None => member_memory(channels, graph, scope, channel_id)?,
+        None => member_memory(
+            channels,
+            graph,
+            scope,
+            channel_id,
+            Viewer::member(member_id),
+        )?,
     };
     Ok(Projection { head, view })
 }
@@ -227,6 +234,7 @@ pub fn member_memory(
     graph: &mut GraphStore,
     scope: u64,
     channel_id: u64,
+    viewer: Viewer,
 ) -> Result<Vec<FactView>, IngestError> {
     let members = channels.members(channel_id).map_err(IngestError::Storage)?;
     let mut seen = BTreeSet::new();
@@ -243,7 +251,7 @@ pub fn member_memory(
                 continue;
             }
             // A head whose edge is gone is absence, not a failure.
-            if let Some(fact) = graph.fact_view(&key)? {
+            if let Some(fact) = graph.fact_view_as(&key, viewer)? {
                 head.push(fact);
             }
         }
