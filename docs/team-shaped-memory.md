@@ -34,19 +34,24 @@ An AI-native team has a different shape: people do not talk to each other. Each 
 
 This is also why k10r is shaped the way it is. The design was not "an assistant with memory"; it was a shared memory that several participants read through their own projections.
 
-### Organisations nest; isolation is strong between them, weak inside
+### An organisation IS a scope: shared inside, one bit
 
-An organisation is a graph node (`team-{uuid}`) exactly as a person is, and its row (ns 48) carries only metadata — the identity and the name. Nesting is an ordinary fact: `team-{child} --PART_OF--> team-{parent}`, written and read like any other relation, so the org chart needs no vocabulary of its own. Two organisations with no such path between them are unrelated, which is what "a different organisation is a different entity" means once it is said in a graph. A person may belong to several — one employer is today's common case, not the shape the model fixes on: task-shaped work already forms standing partnerships, and a partnership is an organisation too. Membership is therefore per (person, organisation), never an attribute of the person.
+**A scope IS an organisation.** Not "an organisation sits inside a scope" — one scope is one trust boundary: a team's corpus, or the memory between a service and one of its external parties, are each their own scope. An organisation is still useful as a graph node (`team-{uuid}`, ns 48 holding only identity and a name): it is what gets TALKED ABOUT (a channel can take it as its subject, a fact can point at it), but visibility is not divided by it.
 
-The visibility rule follows from what these groups are:
+Nesting can still be written — `team-{child} --PART_OF--> team-{parent}` is an ordinary fact, so an org chart needs no vocabulary of its own — and it carries NO visibility consequence. Hierarchy does not constrain the flow of information: a department divides attention (different parts look at different things), not permission; in a liquid organisation roles are allocated by capability and speciality rather than by fixed establishment, so there is no departmental wall worth building either.
 
-- **Strong between organisations.** No read crosses from one to another, at any level of the datum.
-- **Weak inside one.** Once a datum entered an organisation it is visible to it. Inside, visibility is convenience (a channel's own line), not a wall — transparency is the thing being sold. A team of five that must administer a permission tree has bought bureaucracy, not memory.
-- **Superiors see downwards.** A member of an ancestor organisation sees what its descendants hold. That is the only asymmetry, and it is what makes "private" mean something: *one's peers do not see it*, not *nobody does*.
+**Inside a scope there is no isolation.** What entered is visible, and the only narrowing is one bit the author declares:
 
-So a datum's sensitivity is **one bit, not a ladder**: peer-visible or not. Both levels are visible to its author and to the ancestor chain. The default is OPEN — efficiency outranks secrecy, because this is a tool for teams and a core that silently withholds is worse than one that occasionally over-shares inside a group whose members talk to each other anyway.
+- **Open** (the default): any reader in the scope sees it.
+- **Private**: only the author and the deployment (operations, a restore, a scheduled pass) see it.
 
-The store does not carry this yet: a fact records what it says, not who said it, so there is nothing to filter on. An author (`by`) on every fact, and a viewer on the read side, are the next landing (`PLAN`, Open).
+One bit and no more, because this is a tool for teams and transparency is what it sells: five people maintaining a permission tree buy bureaucracy, not memory.
+
+**External parties are isolated by SCOPE, not by a marker.** In a customer-service deployment every customer is a separate party, so every customer is their own scope — isolation is structural (a directory-level fact), not a field on each row: a door that forgets to filter is a leak, while a scope drawn in the wrong place is merely a read that finds nothing. What the service itself knows — the part reusable across customers — lives in the service's own internal scope, and making one answer use both is the CALLER's composition (read both, join), because the store only ever reads inside one scope. That line is the whole of "organisations are strongly isolated": the directory does the isolating, not a comparison repeated on every read.
+
+So sensitivity is **one bit, not a ladder**, and the default is open — efficiency outranks secrecy, because a core that silently withholds is worse than one that occasionally over-shares inside a group whose members talk to each other anyway.
+
+The store already carries the speaker (every fact's `by`, nil = the deployment) and that one bit (`vis`), but the READ side has no viewer, so nothing is filtered today: that is the next landing (`PLAN`, Open).
 
 ## 5. What the memory core already carries
 
@@ -72,7 +77,7 @@ A plugin hung before the request receives a one-dimensional message array. Cover
 
 ## 8. What is not designed yet
 
-- **Teams have an identity, a visibility RULE, and no enforcement.** A team is a row (ns 48) with a uuid and a name, a node in the graph, and a channel can be about one. The visibility rule is written down (§4: organisations nest by ordinary facts; strong between organisations, weak inside; superiors see downwards; one bit of sensitivity; default open) — but a fact records what it says and not who said it, so nothing filters today. `by` on every fact and a viewer on the read side are the next landing (`PLAN`).
+- **Teams have an identity, a visibility RULE, and no enforcement.** A team is a row (ns 48) with a uuid and a name, a node in the graph, and a channel can be about one. The visibility rule is written down (§4: a scope IS an organisation; shared inside it; one bit of sensitivity, open by default; an external party gets its own scope, so the directory isolates rather than a marker on a row) — a fact now records its speaker (`by`) and that one bit (`vis`), but the read side has no viewer, so nothing filters today (`PLAN`).
 - **No cross-member conflict resolution.** Facts are immutable and identity is a separate layer (ADR-0029, draft): a merge is an alias edge, identity resolves in three tiers, and `supersedes` exists only as a predicate in the vocabulary. "Two members believe incompatible things" is representable today; adjudicating it is not.
 - **No subscription, no push.** k10r never calls an executor — its only outbound client is embeddings (ADR-0007 as revised). Every trigger is pull-side: the compression verdict at the read, ADR-0009's passive interrupt as the cheap half-step whose judgment belongs to the executor. gravity's field-clock wake (ADR-0016) is armed by the executor after a read and can outlive eviction, but the store does not wake anyone.
 - **No background consolidation.** Dreaming/consolidation and document-to-graph population are explicitly deferred (`PLAN`, Open).
