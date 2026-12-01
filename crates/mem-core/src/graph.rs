@@ -75,9 +75,9 @@ use okm_core::okm_value::Variant;
 use okm_core::parts;
 use okm_core::Uuid7;
 use okm_core::{
-    scan_suffix_kv, Batch, Cluster, Collection, Decl, Document, DocumentEncode, EdgeHead, EdgeKey,
-    FjallStore, Fragment, Graph, GraphEncode, Hyperedges, KeyEncode, Kind, KvIndex, NodeRef,
-    NodeSet, Selection, Vector, VectorElem, VirtualStorage, Vocab,
+    scan_suffix_kv, Batch, Cluster, Clusters, Collection, Decl, Document, DocumentEncode, EdgeHead,
+    EdgeKey, FjallStore, Fragment, Graph, GraphEncode, KeyEncode, Kind, KvIndex, NodeRef, NodeSet,
+    Selection, Vector, VectorElem, VirtualStorage, Vocab,
 };
 use okm_lake::bridge::EdgeTable;
 use okm_lake::snapshot::parquet_io::EdgeRestore;
@@ -1323,8 +1323,8 @@ impl GraphStore {
     /// The same namespace's clusters (okm ADR-0066). A cluster lives in the
     /// graph's ns and holds EDGES, so the handle is built from the same
     /// declaration as `facts()`.
-    fn hyper(&self) -> Hyperedges<FjallStore> {
-        Hyperedges::of::<Facts>(self.store.clone())
+    fn clusters(&self) -> Clusters<FjallStore> {
+        Clusters::of::<Facts>(self.store.clone())
     }
 
     /// k10r's cluster kind for communities, interned on first use.
@@ -1337,7 +1337,7 @@ impl GraphStore {
             return Ok(kind);
         }
         let kind = self
-            .hyper()
+            .clusters()
             .kind_id(COMMUNITY_KIND)
             .map_err(|e| IngestError::Storage(e.to_string()))?;
         self.community_kind = Some(kind);
@@ -3739,7 +3739,7 @@ impl GraphStore {
     ) -> Result<Vec<(u64, EntityRow)>, IngestError> {
         let kind = self.community_kind()?;
         let handles = self
-            .hyper()
+            .clusters()
             .node_members(NodeSet::new(kind, community))
             .map_err(|e| IngestError::Storage(e.to_string()))?;
         let mut members = Vec::with_capacity(handles.len());
@@ -3768,7 +3768,7 @@ impl GraphStore {
     ) -> Result<Vec<FactView>, IngestError> {
         let kind = self.community_kind()?;
         let handles = self
-            .hyper()
+            .clusters()
             .node_members(NodeSet::new(kind, community))
             .map_err(|e| IngestError::Storage(e.to_string()))?;
         let inside: HashSet<u64> = handles
