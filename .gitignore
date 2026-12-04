@@ -2,4 +2,7 @@
 __pycache__
 history.txt
 Cargo.lock
-docs/vendor
+docs/vendor/*
+# embedded in mem-server's binary (crates/mem-server/src/lib.rs, VIZ_VENDOR): a
+# crate that reads a file must be able to rebuild from its own clone
+!docs/vendor/3d-force-graph.js
