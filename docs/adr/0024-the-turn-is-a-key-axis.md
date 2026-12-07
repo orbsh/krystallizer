@@ -133,6 +133,24 @@ deletes only rows inside a turn that just closed. The invariant that makes
 deletion safe is this one, and it must be stated where the span is computed, not
 only here.
 
+### 9. A turn that waited is REOPENED, not restarted
+
+A person can take as long as they like, and the turn that asked them does not end
+because of it. Such a turn is continued under the SAME `turn_id` — §2 stands: the
+id is minted once, at the turn's first write, and a wait is not a second turn.
+Reopening therefore writes nothing: the caller takes the id its waiting row
+carried and reads the turn's rows back through the read it already has
+(`GET …/messages`). There is no door for it and nothing here to change.
+
+§4 stands too, and this is where a resumed turn must be careful: the keep list
+covers the WHOLE life of the turn, so a close written by the second pass has to
+name the first pass's rows as well — the row that carried the wait included,
+since that row IS the resume state. A close that named only its own rows would
+delete the history it was answering.
+
+Nothing in the store changes: the collapse still happens once, at close, over
+whatever the turn accumulated across its passes.
+
 ## Consequences
 
 - **Chronology is a merge, not a scan.** Any reader that wants global order (the
