@@ -57,25 +57,25 @@ fn a_row_round_trips_with_its_dynamic_fields() {
             source::COMPRESS,
             "",
             fields(&[
-                (field::CHANNEL, Variant::U64(7)),
+                (field::CHANNEL, Variant::Uint(7)),
                 (field::TRIGGER, Variant::Str("cache_clock".into())),
-                (field::IDLE_MS, Variant::U64(301_000)),
+                (field::IDLE_MS, Variant::Uint(301_000)),
             ]),
         )
         .unwrap();
 
     let doc = store.get(&key).expect("row present").expect("row present");
-    assert_eq!(doc.get("level"), Some(&Variant::U64(level::WARN as u64)));
+    assert_eq!(doc.get("level"), Some(&Variant::Uint(level::WARN as u64)));
     assert_eq!(
         doc.get("event"),
         Some(&Variant::Str(event::COMPRESSION_VERDICT.into()))
     );
-    assert_eq!(doc.get(field::CHANNEL), Some(&Variant::U64(7)));
+    assert_eq!(doc.get(field::CHANNEL), Some(&Variant::Uint(7)));
     assert_eq!(
         doc.get(field::TRIGGER),
         Some(&Variant::Str("cache_clock".into()))
     );
-    assert_eq!(doc.get(field::IDLE_MS), Some(&Variant::U64(301_000)));
+    assert_eq!(doc.get(field::IDLE_MS), Some(&Variant::Uint(301_000)));
 }
 
 /// A bare event line needs no dynamic segment at all: `fields` empty is legal,
@@ -217,16 +217,16 @@ fn the_verdict_row_carries_the_decision_it_made() {
         .get(&key)
         .expect("the row lands")
         .expect("the row lands");
-    assert_eq!(row[field::CHANNEL], Variant::U64(7));
-    assert_eq!(row[field::SPLIT_TS], Variant::U64(1_500));
-    assert_eq!(row[field::SPLIT_SUB], Variant::U64(2));
+    assert_eq!(row[field::CHANNEL], Variant::Uint(7));
+    assert_eq!(row[field::SPLIT_TS], Variant::Uint(1_500));
+    assert_eq!(row[field::SPLIT_SUB], Variant::Uint(2));
     assert_eq!(
         row[field::TRIGGER],
         Variant::Str("cache_clock".into()),
         "the trigger travels as a WORD: a log is read by people"
     );
-    assert_eq!(row[field::ASSEMBLED_BYTES], Variant::U64(12_345));
-    assert_eq!(row[field::IDLE_MS], Variant::U64(400_000));
+    assert_eq!(row[field::ASSEMBLED_BYTES], Variant::Uint(12_345));
+    assert_eq!(row[field::IDLE_MS], Variant::Uint(400_000));
     assert!(
         !row.contains_key(field::MAX_GAP_MS),
         "an absent signal writes no field — absence must not read as zero"

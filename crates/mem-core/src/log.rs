@@ -285,18 +285,18 @@ impl LogStore {
         verdict: &crate::compress::Verdict,
     ) -> Result<LogKey, String> {
         let mut fields = BTreeMap::new();
-        fields.insert(field::CHANNEL.to_string(), Variant::U64(channel_id));
+        fields.insert(field::CHANNEL.to_string(), Variant::Uint(channel_id));
         fields.insert(
             field::SPLIT_TURN.to_string(),
-            Variant::U64(verdict.checkpoint.turn_id),
+            Variant::Uint(verdict.checkpoint.turn_id),
         );
         fields.insert(
             field::SPLIT_TS.to_string(),
-            Variant::U64(verdict.checkpoint.ts_ms),
+            Variant::Uint(verdict.checkpoint.ts_ms),
         );
         fields.insert(
             field::SPLIT_SUB.to_string(),
-            Variant::U64(u64::from(verdict.checkpoint.sub)),
+            Variant::Uint(u64::from(verdict.checkpoint.sub)),
         );
         fields.insert(
             field::TRIGGER.to_string(),
@@ -304,13 +304,13 @@ impl LogStore {
         );
         fields.insert(
             field::ASSEMBLED_BYTES.to_string(),
-            Variant::U64(verdict.assembled_bytes as u64),
+            Variant::Uint(verdict.assembled_bytes as u64),
         );
         if let Some(idle) = verdict.idle_ms {
-            fields.insert(field::IDLE_MS.to_string(), Variant::U64(idle));
+            fields.insert(field::IDLE_MS.to_string(), Variant::Uint(idle));
         }
         if let Some(gap) = verdict.max_gap_ms {
-            fields.insert(field::MAX_GAP_MS.to_string(), Variant::U64(gap));
+            fields.insert(field::MAX_GAP_MS.to_string(), Variant::Uint(gap));
         }
         // No `note`: the fields above already say what happened, and a sentence
         // repeating them is the kind of data that rots. `note` is for the rows

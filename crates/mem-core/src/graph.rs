@@ -2902,13 +2902,13 @@ impl GraphStore {
             Some(Variant::Bool(true))
         );
         let since = match fact.rel.props.get("since") {
-            Some(Variant::U64(v)) => *v,
-            Some(Variant::I64(v)) => *v as u64,
+            Some(Variant::Uint(v)) => *v,
+            Some(Variant::Int(v)) => *v as u64,
             _ => 0,
         };
         let confidence = match fact.rel.props.get("confidence") {
-            Some(Variant::U64(v)) => (*v).min(255) as u8,
-            Some(Variant::I64(v)) => (*v).clamp(0, 255) as u8,
+            Some(Variant::Uint(v)) => (*v).min(255) as u8,
+            Some(Variant::Int(v)) => (*v).clamp(0, 255) as u8,
             _ => 255,
         };
         // The rel props that ride the edge's dynamic segment: the open

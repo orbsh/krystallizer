@@ -2930,13 +2930,8 @@ impl IntoResponse for EngineError {
 fn variant_to_json(value: mem_core::Variant) -> serde_json::Value {
     use mem_core::Variant as D;
     match value {
-        // Widths are a Rust-side convenience: the wire is widthless, so every
-        // unsigned variant is one number here.
-        D::U8(n) => serde_json::Value::from(n),
-        D::U16(n) => serde_json::Value::from(n),
-        D::U32(n) => serde_json::Value::from(n),
-        D::U64(n) => serde_json::Value::from(n),
-        D::I64(n) => serde_json::Value::from(n),
+        D::Uint(n) => serde_json::Value::from(n),
+        D::Int(n) => serde_json::Value::from(n),
         D::F64(n) => serde_json::Number::from_f64(n)
             .map(serde_json::Value::Number)
             .unwrap_or(serde_json::Value::Null),

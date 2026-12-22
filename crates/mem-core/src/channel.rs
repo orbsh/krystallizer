@@ -1076,7 +1076,7 @@ impl ChannelStore {
         );
         fields.insert(
             checkpoint_field::OPENED.to_string(),
-            okm_core::okm_value::Variant::U64(opened_ms),
+            okm_core::okm_value::Variant::Uint(opened_ms),
         );
         self.checkpoints
             .put(
@@ -1095,7 +1095,7 @@ impl ChannelStore {
             return Ok(None);
         };
         Ok(match doc.get(checkpoint_field::OPENED) {
-            Some(okm_core::okm_value::Variant::U64(ms)) => Some(*ms),
+            Some(okm_core::okm_value::Variant::Uint(ms)) => Some(*ms),
             _ => None,
         })
     }

@@ -127,8 +127,8 @@ impl GraphStore {
         if !decl.steps.trim().is_empty() {
             props.insert(STEPS_FIELD.to_string(), Variant::Str(decl.steps.clone()));
         }
-        props.insert(COUNT_FIELD.to_string(), Variant::U64(count));
-        props.insert(LAST_SEEN_FIELD.to_string(), Variant::U64(decl.ts_ms));
+        props.insert(COUNT_FIELD.to_string(), Variant::Uint(count));
+        props.insert(LAST_SEEN_FIELD.to_string(), Variant::Uint(decl.ts_ms));
         let term = Term {
             value: name,
             type_label: PROPOSAL_KIND.to_string(),
@@ -274,8 +274,8 @@ fn text_of(props: &BTreeMap<String, Variant>, field: &str) -> String {
 
 fn uint_of(props: &BTreeMap<String, Variant>, field: &str) -> u64 {
     match props.get(field) {
-        Some(Variant::U64(value)) => *value,
-        Some(Variant::I64(value)) => (*value).max(0) as u64,
+        Some(Variant::Uint(value)) => *value,
+        Some(Variant::Int(value)) => (*value).max(0) as u64,
         _ => 0,
     }
 }
