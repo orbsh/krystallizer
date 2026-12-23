@@ -266,16 +266,18 @@ fn strip_prefix(name: &str) -> String {
 }
 
 fn text_of(props: &BTreeMap<String, Variant>, field: &str) -> String {
-    match props.get(field) {
-        Some(Variant::Str(value)) => value.clone(),
+    use okm_core::acc::Value as AccValue;
+    match props.get(field).map(|v| v.as_acc()) {
+        Some(AccValue::Str(value)) => value.clone(),
         _ => String::new(),
     }
 }
 
 fn uint_of(props: &BTreeMap<String, Variant>, field: &str) -> u64 {
-    match props.get(field) {
-        Some(Variant::Uint(value)) => *value,
-        Some(Variant::Int(value)) => (*value).max(0) as u64,
+    use okm_core::acc::Value as AccValue;
+    match props.get(field).map(|v| v.as_acc()) {
+        Some(AccValue::Uint(value)) => *value,
+        Some(AccValue::Int(value)) => (*value).max(0) as u64,
         _ => 0,
     }
 }

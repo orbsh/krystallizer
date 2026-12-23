@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 mem-core = { path = "../mem-core" }
+okm-core.workspace = true
 # The lake's writer: the same crate the export boundary uses, so a published file and an
 # in-process one cannot disagree about the format (ADR-0014).
 okm-lake.workspace = true

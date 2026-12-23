@@ -1074,9 +1074,10 @@ pub const SOURCE_FIELD: &str = "source";
 /// vector; every other attribute stays out, or an arbitrary prop would move the
 /// node's semantic position.
 fn embedding_text(value: &str, props: &BTreeMap<String, Variant>) -> String {
+    use okm_core::acc::Value as AccValue;
     let mut parts: Vec<&str> = vec![value];
     for name in [TITLE_FIELD, CONTENT_FIELD] {
-        if let Some(Variant::Str(text)) = props.get(name) {
+        if let Some(AccValue::Str(text)) = props.get(name).map(|v| v.as_acc()) {
             if !text.trim().is_empty() {
                 parts.push(text.as_str());
             }
@@ -1099,27 +1100,29 @@ fn embedding_text(value: &str, props: &BTreeMap<String, Variant>) -> String {
 /// parses back. Anything that is not hex is left as it came: a dangling pointer
 /// is the reader's 404, never a refused write.
 fn wire_refs(props: &mut BTreeMap<String, Variant>) {
+    use okm_core::acc::Value as AccValue;
     let Some(value) = props.get_mut(REF_FIELD) else {
         return;
     };
-    let as_bytes = |item: &Variant| match item {
-        Variant::Str(text) => hex_bytes(text).map(Variant::Bytes),
+    let as_bytes = |item: &AccValue| match item {
+        AccValue::Str(text) => hex_bytes(text).map(Variant::Bytes),
         _ => None,
     };
-    match value {
-        Variant::Str(text) => {
-            if let Some(bytes) = hex_bytes(text) {
-                *value = Variant::Bytes(bytes);
-            }
+    let replacement = match value.as_acc() {
+        AccValue::Str(text) => hex_bytes(text).map(Variant::Bytes),
+        AccValue::List(items) => {
+            let converted: Vec<Variant> = items
+                .iter()
+                .map(|item| {
+                    as_bytes(item).unwrap_or_else(|| Variant::from_ref(item).clone())
+                })
+                .collect();
+            Some(Variant::Array(converted))
         }
-        Variant::Array(items) => {
-            for item in items.iter_mut() {
-                if let Some(bytes) = as_bytes(item) {
-                    *item = bytes;
-                }
-            }
-        }
-        _ => {}
+        _ => None,
+    };
+    if let Some(replacement) = replacement {
+        *value = replacement;
     }
 }
 
@@ -1128,13 +1131,14 @@ fn refs_of(value: &Variant, members: &okm_core::Members) -> Vec<EdgeKey> {
         let (key, taken) = EdgeKey::parse(wire, members)?;
         (taken == wire.len()).then_some(key)
     }
-    let one = |item: &Variant| match item {
-        Variant::Bytes(wire) => head(wire, members),
+    use okm_core::acc::Value as AccValue;
+    let one = |item: &AccValue| match item {
+        AccValue::Bytes(wire) => head(wire, members),
         _ => None,
     };
-    match value {
-        Variant::Bytes(wire) => head(wire, members).into_iter().collect(),
-        Variant::Array(items) => items.iter().filter_map(one).collect(),
+    match value.as_acc() {
+        AccValue::Bytes(wire) => head(wire, members).into_iter().collect(),
+        AccValue::List(items) => items.iter().filter_map(one).collect(),
         _ => Vec::new(),
     }
 }
@@ -2897,18 +2901,19 @@ impl GraphStore {
     ) -> Result<IngestOutcome, IngestError> {
         let src = self.resolve(scope, &fact.head, prepared)?;
         let dst = self.resolve(scope, &fact.tail, prepared)?;
+        use okm_core::acc::Value as AccValue;
         let functional = matches!(
-            fact.rel.props.get(FUNCTIONAL_PROP),
-            Some(Variant::Bool(true))
+            fact.rel.props.get(FUNCTIONAL_PROP).map(|v| v.as_acc()),
+            Some(AccValue::Bool(true))
         );
-        let since = match fact.rel.props.get("since") {
-            Some(Variant::Uint(v)) => *v,
-            Some(Variant::Int(v)) => *v as u64,
+        let since = match fact.rel.props.get("since").map(|v| v.as_acc()) {
+            Some(AccValue::Uint(v)) => *v,
+            Some(AccValue::Int(v)) => *v as u64,
             _ => 0,
         };
-        let confidence = match fact.rel.props.get("confidence") {
-            Some(Variant::Uint(v)) => (*v).min(255) as u8,
-            Some(Variant::Int(v)) => (*v).clamp(0, 255) as u8,
+        let confidence = match fact.rel.props.get("confidence").map(|v| v.as_acc()) {
+            Some(AccValue::Uint(v)) => (*v).min(255) as u8,
+            Some(AccValue::Int(v)) => (*v).clamp(0, 255) as u8,
             _ => 255,
         };
         // The rel props that ride the edge's dynamic segment: the open

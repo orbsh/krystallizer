@@ -122,8 +122,8 @@ fn rows_read_in_time_order_and_same_millisecond_rows_keep_their_order() {
         .entries()
         .unwrap()
         .into_iter()
-        .filter_map(|(_, doc)| match doc.get("event") {
-            Some(Variant::Str(s)) => Some(s.clone()),
+        .filter_map(|(_, doc)| match doc.get("event").map(|v| v.as_acc()) {
+            Some(okm_core::acc::Value::Str(s)) => Some(s.clone()),
             _ => None,
         })
         .collect();
@@ -168,8 +168,8 @@ fn the_ceiling_drops_the_oldest_rows() {
         .entries()
         .unwrap()
         .into_iter()
-        .filter_map(|(_, doc)| match doc.get("event") {
-            Some(Variant::Str(s)) => Some(s.clone()),
+        .filter_map(|(_, doc)| match doc.get("event").map(|v| v.as_acc()) {
+            Some(okm_core::acc::Value::Str(s)) => Some(s.clone()),
             _ => None,
         })
         .collect();

@@ -115,8 +115,9 @@ pub struct Skill {
 
 impl Skill {
     fn from_row(node_id: u64, name: String, props: BTreeMap<String, Variant>) -> Self {
-        let text = |field: &str| match props.get(field) {
-            Some(Variant::Str(value)) => value.clone(),
+        use okm_core::acc::Value as AccValue;
+        let text = |field: &str| match props.get(field).map(|v| v.as_acc()) {
+            Some(AccValue::Str(value)) => value.clone(),
             _ => String::new(),
         };
         Self {

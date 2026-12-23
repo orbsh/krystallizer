@@ -1019,12 +1019,13 @@ impl ChannelStore {
         else {
             return Ok(None);
         };
-        Ok(match doc.get(checkpoint_field::HEAD) {
-            Some(okm_core::okm_value::Variant::Array(items)) => Some(
+        use okm_core::acc::Value as AccValue;
+        Ok(match doc.get(checkpoint_field::HEAD).map(|v| v.as_acc()) {
+            Some(AccValue::List(items)) => Some(
                 items
                     .iter()
                     .filter_map(|item| match item {
-                        okm_core::okm_value::Variant::Bytes(wire) => Some(wire.clone()),
+                        AccValue::Bytes(wire) => Some(wire.clone()),
                         _ => None,
                     })
                     .collect(),
@@ -1094,8 +1095,9 @@ impl ChannelStore {
         else {
             return Ok(None);
         };
-        Ok(match doc.get(checkpoint_field::OPENED) {
-            Some(okm_core::okm_value::Variant::Uint(ms)) => Some(*ms),
+        use okm_core::acc::Value as AccValue;
+        Ok(match doc.get(checkpoint_field::OPENED).map(|v| v.as_acc()) {
+            Some(AccValue::Uint(ms)) => Some(*ms),
             _ => None,
         })
     }

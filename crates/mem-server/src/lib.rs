@@ -2869,7 +2869,7 @@ async fn fetch_graph(
             .map(|found| {
                 found
                     .into_iter()
-                    .map(|(name, value)| (name, variant_to_json(value)))
+                    .map(|(name, value)| (name, variant_to_json(&value)))
                     .collect()
             })
             .unwrap_or_default();
@@ -2927,26 +2927,35 @@ impl IntoResponse for EngineError {
 /// `Str` / …); a renderer only ever needs JSON, and bytes are the one variant
 /// with no JSON counterpart — they are shown as a length, never as a wall of
 /// numbers that would bury the rest of the card.
-fn variant_to_json(value: mem_core::Variant) -> serde_json::Value {
+fn variant_to_json(value: &mem_core::Variant) -> serde_json::Value {
     use mem_core::Variant as D;
-    match value {
-        D::Uint(n) => serde_json::Value::from(n),
-        D::Int(n) => serde_json::Value::from(n),
-        D::F64(n) => serde_json::Number::from_f64(n)
+    use okm_core::acc::Value as AccValue;
+    match value.as_acc() {
+        AccValue::Uint(n) => serde_json::Value::from(*n),
+        AccValue::Int(n) => serde_json::Value::from(*n),
+        AccValue::Float(n) => serde_json::Number::from_f64(*n)
             .map(serde_json::Value::Number)
             .unwrap_or(serde_json::Value::Null),
-        D::Str(text) => serde_json::Value::String(text),
-        D::Bool(flag) => serde_json::Value::Bool(flag),
-        D::Null => serde_json::Value::Null,
-        D::Bytes(bytes) => serde_json::Value::String(format!("<{} bytes>", bytes.len())),
-        D::Array(items) => {
-            serde_json::Value::Array(items.into_iter().map(variant_to_json).collect())
-        }
-        D::Map(names) => serde_json::Value::Object(
-            names
-                .into_iter()
-                .map(|(name, value)| (name, variant_to_json(value)))
+        AccValue::Str(text) => serde_json::Value::String(text.clone()),
+        AccValue::Bool(flag) => serde_json::Value::Bool(*flag),
+        AccValue::Null => serde_json::Value::Null,
+        AccValue::Bytes(bytes) => serde_json::Value::String(format!("<{} bytes>", bytes.len())),
+        AccValue::List(items) => serde_json::Value::Array(
+            items
+                .iter()
+                .map(|item| variant_to_json(D::from_ref(item)))
                 .collect(),
+        ),
+        AccValue::Map(_) => serde_json::Value::Object(
+            value
+                .as_map()
+                .map(|names| {
+                    names
+                        .iter()
+                        .map(|(name, item)| (name.clone(), variant_to_json(item)))
+                        .collect()
+                })
+                .unwrap_or_default(),
         ),
     }
 }
