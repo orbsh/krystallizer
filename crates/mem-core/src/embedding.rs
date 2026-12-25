@@ -20,7 +20,7 @@ use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
 use candle_transformers::models::bert::{BertModel, Config as BertConfig};
 use std::path::{Path, PathBuf};
-use tokenizers::{Tokenizer, TruncationParams};
+use tokenizers::{EncodeOptions, Tokenizer, TruncationParams};
 
 use crate::config::{ARCH_FILE, MODEL_FILE, TOKENIZER_FILE};
 use crate::EmbeddingConfig;
@@ -100,6 +100,7 @@ pub struct LocalEmbedder {
     tokenizer: Tokenizer,
     device: Device,
     dims: usize,
+    max_len: usize,
 }
 
 impl LocalEmbedder {
@@ -117,19 +118,14 @@ impl LocalEmbedder {
         };
         let model = BertModel::load(vb, &cfg)?;
         let tokenizer_path = dir.join(TOKENIZER_FILE);
-        let mut tokenizer = Tokenizer::from_file(&tokenizer_path)
+        let tokenizer = tokenizers::from_file(&tokenizer_path)
             .map_err(|e| EmbedError::Tokenizer(format!("{}: {e}", tokenizer_path.display())))?;
-        tokenizer
-            .with_truncation(Some(TruncationParams {
-                max_length: cfg.max_position_embeddings,
-                ..Default::default()
-            }))
-            .map_err(|e| EmbedError::Tokenizer(e.to_string()))?;
         Ok(Self {
             model,
             tokenizer,
             device,
             dims: cfg.hidden_size,
+            max_len: cfg.max_position_embeddings,
         })
     }
 
@@ -147,13 +143,28 @@ impl LocalEmbedder {
 
     /// Embed one text: CLS pooling + L2 normalization.
     pub fn embed(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
-        let enc = self
+        let options = EncodeOptions::default()
+            .with_truncation(TruncationParams::new(self.max_len));
+        let encodings = self
             .tokenizer
-            .encode(text, true)
+            .encode(text, &options)
+            .wait()
             .map_err(|e| EmbedError::Tokenizer(e.to_string()))?;
-        let ids = Tensor::new(enc.get_ids(), &self.device)?.unsqueeze(0)?;
-        let type_ids = Tensor::new(enc.get_type_ids(), &self.device)?.unsqueeze(0)?;
-        let mask = Tensor::new(enc.get_attention_mask(), &self.device)?.unsqueeze(0)?;
+        let enc = encodings
+            .first()
+            .ok_or_else(|| EmbedError::Tokenizer("empty encoding".to_string()))?;
+        let ids: Vec<u32> = enc.ids().to_vec();
+        let type_ids: Vec<u32> = enc
+            .type_ids()
+            .map(|t| t.iter().map(|&x| u32::from(x)).collect())
+            .unwrap_or_else(|| vec![0; ids.len()]);
+        let mask: Vec<u32> = enc
+            .attention_mask()
+            .map(|m| m.iter().map(|&x| u32::from(x)).collect())
+            .unwrap_or_else(|| vec![1; ids.len()]);
+        let ids = Tensor::new(ids.as_slice(), &self.device)?.unsqueeze(0)?;
+        let type_ids = Tensor::new(type_ids.as_slice(), &self.device)?.unsqueeze(0)?;
+        let mask = Tensor::new(mask.as_slice(), &self.device)?.unsqueeze(0)?;
         let hidden = self.model.forward(&ids, &type_ids, Some(&mask))?;
         // CLS = position 0 of the last hidden state.
         let cls = hidden.narrow(1, 0, 1)?.squeeze(1)?.squeeze(0)?;
