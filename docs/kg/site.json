@@ -76,8 +76,8 @@
       "key": "fluxen",
       "path": "~/world/fluxen",
       "repo": "https://github.com/orbsh/fluxen",
-      "blurb": "AI 原生 UI 渲染库：Accrete DSL、Leptos 渲染、操作协议与 CBOR 编解码。",
-      "blurb_en": "An AI-native UI rendering library: the Accrete DSL, Leptos rendering, the operation protocol and a CBOR codec."
+      "blurb": "AI 原生 UI 渲染库：Accrete DSL、Leptos 渲染、操作协议与 acc 编解码。",
+      "blurb_en": "An AI-native UI rendering library: the Accrete DSL, Leptos rendering, the operation protocol and an acc codec."
     }
   ],
   "documents": {
