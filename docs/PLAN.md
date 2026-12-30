@@ -71,3 +71,4 @@ Phases reference ADRs; design content lives in the ADRs, never here. This file i
 - [ ] Populating relations from documents — deferred 2026-10-31 — `docs/ideas/hypergraph-population.md`
 - [ ] Cross-member conflict resolution — facts are immutable and identity is its own layer (ADR-0029, draft), so "two members believe incompatible things" is representable and not adjudicated (`team-shaped-memory` §8)
 - [ ] No subscription, no push — k10r never calls an executor; every trigger is pull-side (ADR-0007 as revised, ADR-0016)
+- [ ] The force-feedback graph — ADR-0031: history is a time projection of the graph and the graph carries three roles (operation panel, feedback panel, debugger). Owed: the page's feedback path (a gesture → touch, and which kind a human gesture counts as) and the time replay; the touch door and `GET /graph/{scope}` already exist.
