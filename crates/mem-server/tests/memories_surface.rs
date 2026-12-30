@@ -649,6 +649,87 @@ async fn the_touch_door_counts_a_tool_consult_and_404s_for_a_foreign_edge() {
     assert_eq!(foreign.status(), 404, "another scope's edge is not ours");
 }
 
+/// ADR-0031 §2–§3 (PLAN 6d): the touch door takes the human gesture and maps
+/// it to its counter — `stay` is a READ, `cite` is the CONSULT (the counter
+/// the absent body also moves) — and refuses any other word: a correction is
+/// an ordinary graph write (ingest / merge / split), not a gesture.
+#[tokio::test]
+async fn the_touch_door_maps_a_gesture_to_its_counter_and_refuses_unknown_words() {
+    let (base, _dir) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let outcome: IngestOutcomeDto = ingest(
+        &client,
+        &base,
+        1,
+        tuple(r#"["user","person",{},"PREFERS",{"since":1000},"iced_americano","coffee",{}]"#),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let head = outcome.key.clone();
+
+    // stay: attention held — a READ (the assertion is still the one write).
+    let stay = client
+        .post(format!("{base}/memories/1/edges/{head}/touch"))
+        .json(&serde_json::json!({ "ts_ms": 2000, "gesture": "stay" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stay.status(), 200);
+    let stay: FactViewDto = stay.json().await.unwrap();
+    assert_eq!(stay.read_count, 1, "a stay is a read");
+    assert_eq!(stay.tool_count, 0, "no consult yet");
+    assert_eq!(stay.write_count, 1, "the assertion is still the one write");
+    assert_eq!(stay.last_read, 2000, "the caller's clock, verbatim");
+
+    // cite: the fact was used — a CONSULT.
+    let cite: FactViewDto = client
+        .post(format!("{base}/memories/1/edges/{head}/touch"))
+        .json(&serde_json::json!({ "ts_ms": 3000, "gesture": "cite" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cite.tool_count, 1, "a cite is a consult");
+    assert_eq!(cite.read_count, 1);
+    assert_eq!(
+        cite.weight, 2079,
+        "ln(2)×0.5 (the write) + ln(2)×1.0 (the stay) + ln(2)×1.5 (the cite)"
+    );
+
+    // A correction is not a gesture: the word is refused and nothing moves.
+    let refused = client
+        .post(format!("{base}/memories/1/edges/{head}/touch"))
+        .json(&serde_json::json!({ "ts_ms": 4000, "gesture": "correct" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        refused.status(),
+        400,
+        "a correction is a graph write, not a touch"
+    );
+    let body: serde_json::Value = refused.json().await.unwrap();
+    let error = body["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("stay") && error.contains("cite"),
+        "the answer names the accepted words: {body}"
+    );
+    let after: FactViewDto = client
+        .get(format!("{base}/graph/1/facts/{head}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after.read_count, 1, "the refused word counted nothing");
+    assert_eq!(after.tool_count, 1);
+}
+
 /// A well-formed head that names no row: the landed address with its last byte
 /// moved, i.e. a `dst` node that was never created. The door's 404 for it is a
 /// real 404 (a tuple the graph can parse), not a malformed-string refusal.

@@ -84,7 +84,7 @@ sit here were exactly that (retired 2026-10-20).
 | `POST /memories/{scope}/recall` (body: an array of `{q, k, ts_ms, format}`) | `GraphStore::recall` per query, answered as an array in the same order"
  (landing → the landed COMMUNITY's bucket → one representation: the rendered, id-bearing text or, under `format=struct`, the data alone; ranked by weight, capped by `budget`; no engine = an empty answer) | entities (36) + facts (37) | landed (2026-10-20) |
 | `GET /memories/{scope}/entities/{name}` | `GraphStore::entity_by_name` (the exact name/alias entrance; 404 on an unknown name) | entities (36) | landed (2026-10-17) |
-| `POST /memories/{scope}/edges/{id}/touch` | `GraphStore::touch` (a caller-reported TOOL consult: counters bump, weight folds; 404 for an unknown edge or another scope's) | facts (37) | landed (2026-10-19) |
+| `POST /memories/{scope}/edges/{id}/touch` (body `{ts_ms, gesture?}`) | `GraphStore::touch` — the gesture word maps beside `Touch` (`mem_core::Gesture`): `stay` = a READ, `cite` = a CONSULT (the counter a caller-reported tool consult moves; an absent gesture keeps that consulting form); counters bump, weight folds; an unknown word is 400 (a correction is a graph write, not a gesture); 404 for an unknown edge or another scope's | facts (37) | landed (2026-10-19); gestures 2026-12-30 |
 | `POST /code/{scope}` | `GraphStore::put_code` (vertex + sheet) — with `code_id`: `put_code_revision` | code (35) + entity (36) | landed (ADR-0023; revisions 2026-10-31) |
 | `GET /code` | — WITHDRAWN 2026-10-20 (no client ever read it; `GET /code/{id}` is the read gravity makes) | code (35) | gone |
 | `GET /code/{scope}/{id}` | `GraphStore::code` — the CURRENT version, `(rev, row)`, source included | code (35) | landed |

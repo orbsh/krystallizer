@@ -2081,3 +2081,21 @@ fn the_embedding_happens_between_the_two_locked_phases() {
         "a wrong-width vector is re-embedded, never taken"
     );
 }
+
+/// ADR-0031 §2–§3 (PLAN 6d): the gesture → counter map lives beside `Touch`.
+/// `stay` is a READ, `cite` a CONSULT; there is no `correct` word because a
+/// correction is an ordinary graph write (ADR-0031 §3), not a touch.
+#[test]
+fn the_gesture_map_is_the_two_reactions_and_no_correction() {
+    use mem_core::{Gesture, Touch};
+    assert_eq!(Gesture::parse("stay"), Some(Gesture::Stay));
+    assert_eq!(Gesture::parse("cite"), Some(Gesture::Cite));
+    assert_eq!(
+        Gesture::parse("correct"),
+        None,
+        "a correction is a graph write, not a gesture"
+    );
+    assert_eq!(Gesture::parse(""), None);
+    assert_eq!(Gesture::Stay.touch(), Touch::Read);
+    assert_eq!(Gesture::Cite.touch(), Touch::Tool);
+}

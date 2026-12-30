@@ -2686,18 +2686,29 @@ async fn recall_facts(
     Ok(Json(answers))
 }
 
-/// Body of the tool-touch door: the CALLER's clock (ms). k10r cannot see a
-/// tool call from inside, so the consumer that used the fact reports it.
+/// Body of the touch door: the CALLER's clock (ms) and, when a human hand did
+/// it, the GESTURE. k10r cannot see a tool call or a person's attention from
+/// inside, so the consumer reports it (ADR-0005; ADR-0031 §2–§4).
 #[derive(Deserialize, Serialize)]
 pub struct TouchFact {
     pub ts_ms: u64,
+    /// What the hand did to the fact — the page's word, mapped to a counter by
+    /// mem-core (ADR-0031 §2–§3): `stay` (attention held) is a READ, `cite`
+    /// (cited/used) is the CONSULT — the same counter the absent form moves
+    /// (a caller reporting its own consult, the door's older body). A
+    /// correction is not a gesture: it is an ordinary graph write through the
+    /// core write doors (`POST /memories/{scope}`, `/merge`, `/split`).
+    #[serde(default)]
+    pub gesture: Option<String>,
 }
 
-/// `POST /memories/{scope}/edges/{key}/touch` — count one TOOL consult of
-/// a fact (ADR-0005's `tool_invoke_count`, the index that outranks a plain
-/// read) and answer the fact's new view. An unknown address, or one whose
-/// source lives in another scope, is a 404: edges carry no scope segment,
-/// their endpoints do.
+/// `POST /memories/{scope}/edges/{key}/touch` — count one access to a fact
+/// (ADR-0005's counters, ADR-0031 §2): a human gesture (`stay` = a read,
+/// `cite` = a consult) or, when none is named, one TOOL consult (the
+/// consumer that used the fact reports it). Answers the fact's new view. An
+/// unknown address, or one whose source lives in another scope, is a 404:
+/// edges carry no scope segment, their endpoints do. An unknown gesture word
+/// is a 400 — a correction is a graph write, not a gesture.
 async fn touch_fact(
     State(state): State<Arc<MemState>>,
     Path((scope, key)): Path<(u64, String)>,
@@ -2708,11 +2719,27 @@ async fn touch_fact(
         Ok(viewer) => viewer,
         Err(e) => return e.into_response(),
     };
+    let touch = match body.gesture.as_deref() {
+        None => mem_core::Touch::Tool,
+        Some(word) => match mem_core::Gesture::parse(word) {
+            Some(gesture) => gesture.touch(),
+            None => {
+                return FactError {
+                    error: format!(
+                        "unknown gesture `{word}`: the accepted ones are `stay` and `cite` \
+                         (a correction is an ordinary graph write, not a touch)"
+                    ),
+                    status: StatusCode::BAD_REQUEST,
+                }
+                .into_response();
+            }
+        },
+    };
     let mut graph = state.graph.lock().await;
     let Some(key) = graph.key_of_hex(&key) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match graph.touch(scope, &key, mem_core::Touch::Tool, body.ts_ms, viewer) {
+    match graph.touch(scope, &key, touch, body.ts_ms, viewer) {
         Ok(Some(view)) => Json(FactViewDto::from(view)).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => FactError::from(e).into_response(),

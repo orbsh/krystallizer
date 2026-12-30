@@ -10,10 +10,16 @@
   Three things this page exists for, all of them maintenance rather than
   analysis: colour by COMMUNITY (the box the write path put a node in, ADR-0010
   §6), cap what one scope draws (a big scope is not a picture), and click a node
-  to see the edges it actually carries.
+  to see the edges it actually carries. And it is the person's FEEDBACK panel
+  (ADR-0031 §2–§4): the person's hand on an edge is a core door's call, never
+  a write through this page's read.
 
   It draws what GET /graph/{scope} answers and nothing else: nodes are entities,
   links are facts. No layout is invented here -- the physics is the library's.
+  What the person does to an edge goes to `POST /memories/{scope}/edges/{key}/touch`:
+  `stay` (attention held -- a read) and `cite` (the fact was used -- a consult);
+  a correction is not a gesture here, it is an ordinary graph write through the
+  core write doors (POST /memories/{scope}, /merge, /split).
 -->
 <style>
   :root { --bg:#0b1020; --panel:#121a30; --line:#243055; --text:#dbe4ff; --dim:#8b9ac4; }
@@ -46,7 +52,9 @@
   #detail .rel { color:#9db2ea; }
   #detail .end { color:var(--text); }
   #detail .w { color:var(--dim); font-variant-numeric:tabular-nums; }
-  #msg { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); color:#ff9aa2; }
+  #msg { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); color:var(--dim); }
+  #detail .cite { margin-left:6px; padding:1px 6px; font-size:11px; }
+  #detail .cite.on { background:#2b3d6b; color:#ffd479; }
   #legend { bottom:12px; left:12px; max-width:320px; display:none; }
   #legend .item { display:flex; align-items:center; gap:6px; }
   #legend .sw { width:9px; height:9px; border-radius:50%; }
@@ -108,7 +116,11 @@
 <script src="/viz/vendor/3d-force-graph.js"></script>
 <script>
   const $ = (id) => document.getElementById(id);
-  const msg = (t) => { $('msg').textContent = t || ''; };
+  const msg = (t, bad) => {
+    const el = $('msg');
+    el.textContent = t || '';
+    el.style.color = bad ? '#ff9aa2' : 'var(--dim)';
+  };
 
   // Palette from an integer (community id, kind hash): golden-angle hue, fixed
   // saturation/lightness so no two boxes look alike and none of them shouts.
@@ -189,8 +201,66 @@
       + `${escapeHtml(l.target.name ?? '#' + l.target.id)}</div>`
       + `<div class="cd-meta">w${weight(l.weight)}`
       + (l.since ? ` · since ${l.since}` : '') + `</div>`)
+    .onLinkHover(l => hoverEdge(l))
     .onNodeClick(selectNode)
     .onBackgroundClick(() => selectNode(null));
+
+  // ---- the feedback path (ADR-0031 §2–§4) ---------------------------------
+  //
+  // The page DRAWS through the analysis door (GET /graph/{scope}) and writes
+  // only through the core touch door: the person's hand never rides the graph
+  // door. Two gestures reach it, and which counter each moves is k10r's map
+  // (mem-core's Gesture, ADR-0031 §2):
+  //
+  //   stay — attention held on an edge: a dwell of STAY_MS on a link (in the
+  //          scene or on its row in the detail panel), once per edge per visit
+  //   cite — the cite button on a detail row: the fact was used, not merely seen
+  //
+  // A correction is not a gesture here: it is an ordinary graph write through
+  // the core write doors (POST /memories/{scope}, /merge, /split).
+  //
+  // The door answers the fact's new view and the force comes back: the edge's
+  // weight is replaced with the folded one and the detail redraws it.
+  const STAY_MS = 1200;
+  let currentScope = 1;
+  const stayed = new Set();
+  const cited = new Set();
+  let stayTimer = null, stayKey = null;
+
+  function hoverEdge(link) {
+    // Leaving the edge, or landing on another one, interrupts the dwell.
+    if (stayTimer && (!link || link.key !== stayKey)) { clearTimeout(stayTimer); stayTimer = null; }
+    if (!link || !link.key || stayed.has(link.key)) return;
+    if (stayTimer) return; // already timing this edge
+    stayKey = link.key;
+    stayTimer = setTimeout(() => {
+      stayTimer = null;
+      if (stayed.has(link.key)) return;
+      stayed.add(link.key);
+      touchEdge(link, 'stay');
+    }, STAY_MS);
+  }
+
+  async function touchEdge(link, gesture) {
+    if (!link || !link.key) return;
+    if (gesture === 'cite') cited.add(link.key);
+    try {
+      const response = await fetch(`/memories/${currentScope}/edges/${link.key}/touch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ts_ms: Date.now(), gesture }),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const view = await response.json();
+      link.weight = view.weight;
+      if (selected) showDetail(selected);
+      msg(gesture === 'stay'
+        ? `停留已记 · 读 ${view.read_count} · w${weight(link.weight)}`
+        : `引用已记 · 用 ${view.tool_count} · w${weight(link.weight)}`);
+    } catch (e) {
+      msg(`这次${gesture === 'stay' ? '停留' : '引用'}没记上：${e.message}`, true);
+    }
+  }
 
   // ---- labels, drawn on a 2D canvas over the WebGL one -------------------
   //
@@ -351,7 +421,17 @@
         const w = document.createElement('span');
         w.className = 'w';
         w.textContent = `  w${weight(l.weight)}`;
-        li.append(rel, end, w);
+        // The cite gesture (ADR-0031 §2): the fact was used, not merely seen.
+        const cite = document.createElement('button');
+        cite.className = cited.has(l.key) ? 'cite on' : 'cite';
+        cite.textContent = cited.has(l.key) ? '已引用' : '引用';
+        cite.title = '引用这条边：记一次 consult（权重上升）';
+        cite.onclick = (ev) => { ev.stopPropagation(); touchEdge(l, 'cite'); };
+        li.append(rel, end, w, cite);
+        // Staying on a row is dwelling on the edge — the same `stay` as the
+        // link in the scene.
+        li.onmouseenter = () => hoverEdge(l);
+        li.onmouseleave = () => hoverEdge(null);
         // Walking the graph from inside the panel: the edge list is the
         // navigation, not an appendix to it.
         li.onclick = () => { if (other) selectNode(other); };
@@ -392,6 +472,9 @@
   async function load() {
     const scope = Number($('scope').value);
     const cap = Math.max(1, Number($('cap').value) || 1);
+    currentScope = scope;
+    stayed.clear(); cited.clear();
+    if (stayTimer) { clearTimeout(stayTimer); stayTimer = null; }
     msg('');
     try {
       const response = await fetch(`/graph/${scope}`);
@@ -408,7 +491,7 @@
       $('stats').textContent = `节点 ${nodes.length}/${total} · 边 ${links.length}`
         + (dropped ? ` · 上限外 ${dropped} 条边` : '');
     } catch (e) {
-      msg(`读 /graph/${scope} 失败：${e.message}`);
+      msg(`读 /graph/${scope} 失败：${e.message}`, true);
     }
   }
 

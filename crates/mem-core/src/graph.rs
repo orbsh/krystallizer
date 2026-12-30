@@ -167,6 +167,44 @@ pub enum Touch {
     Tool,
 }
 
+/// A human act on one fact edge (ADR-0031 §2–§3): the person's hand on the
+/// graph. The gesture is what the page saw the person do; which counter it
+/// moves is the weight system's word — the map lives here, beside [`Touch`],
+/// so the page never states a counter.
+///
+/// There is no `correct` arm: a correction is an ordinary graph write (an
+/// assertion, a merge, a split) landing its own write, not a touch on the
+/// counters (ADR-0031 §3; ADR-0028 §3: only an independent re-assertion is a
+/// write).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gesture {
+    /// Stopped on the edge — attention held. One READ.
+    Stay,
+    /// Cited the edge — the fact was used, not merely seen. One CONSULT: the
+    /// same counter a caller-reported tool consult moves.
+    Cite,
+}
+
+impl Gesture {
+    /// The word the touch door takes: `stay` / `cite`. Anything else is not a
+    /// gesture (a correction is a graph write, not a gesture).
+    pub fn parse(word: &str) -> Option<Gesture> {
+        match word {
+            "stay" => Some(Gesture::Stay),
+            "cite" => Some(Gesture::Cite),
+            _ => None,
+        }
+    }
+
+    /// The counter this gesture moves (ADR-0005's counters).
+    pub const fn touch(self) -> Touch {
+        match self {
+            Gesture::Stay => Touch::Read,
+            Gesture::Cite => Touch::Tool,
+        }
+    }
+}
+
 /// Entity identity: `[scope][node_id]`. `scope` leads because the corpus
 /// is per-user (ADR-0003) — the ownership boundary flat memory shares.
 #[derive(KeyEncode, Clone, PartialEq, Debug, Default)]

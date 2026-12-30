@@ -38,6 +38,10 @@ async fn the_page_and_its_library_come_from_the_same_origin_as_the_data() {
     assert!(html.contains(r#"src="/viz/vendor/3d-force-graph.js""#));
     // And the data door is relative, so it stays same-origin.
     assert!(html.contains("fetch(`/graph/${scope}`)"));
+    // The feedback path (ADR-0031 §2–§4): the page draws from /graph and writes
+    // only through the core touch door — never through the door it reads.
+    assert!(html.contains("edges/${link.key}/touch"));
+    assert!(html.contains("gesture"));
     assert!(!html.contains("http://") && !html.contains("https://"));
 
     let library = client
