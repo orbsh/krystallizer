@@ -1,6 +1,6 @@
 # ADR-0031：力反馈图谱——会话历史是图的渲染
 
-**状态**：Accepted（定案；2026-12-30）。图的读取（`GET /graph/{scope}`）、图页面（`/viz`）、touch 门与以用户发言为查询的背景召回已存在；召回 2026-12-30 在两个面落地（session 读取的 `?q=` 与 `mem_core::view::background`，答案在 DTO 的 `background`），它的载体同一天定下——一条日志行：role `SYSTEM`、kind `BACKGROUND`，由轮次的开启方写在发言之前。页面上的反馈回路与时间回放是声明的，尚未实现。
+**状态**：Accepted（定案；2026-12-30）。图的读取（`GET /graph/{scope}`）、图页面（`/viz`）、touch 门与以用户发言为查询的背景召回已存在；召回 2026-12-30 在两个面落地（session 读取的 `?q=` 与 `mem_core::view::background`，答案在 DTO 的 `background`），它的载体同一天定下——一条日志行：role `SYSTEM`、kind `BACKGROUND`，由轮次的开启方写在发言之前——gravity 的那一半也随同落地（读取带发言、把块插在用户发言之前、以这一行开启轮次并在收尾保留清单里带上它）。页面上的反馈回路与时间回放是声明的，尚未实现。
 **日期**：2026-12-30
 **英文版**：[0031-the-force-feedback-graph.md](0031-the-force-feedback-graph.md)
 

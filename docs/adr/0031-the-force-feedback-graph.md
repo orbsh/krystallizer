@@ -1,6 +1,6 @@
 # ADR-0031: The force-feedback graph — session history is a rendering of the graph
 
-**Status**: Accepted (design; 2026-12-30). The graph read (`GET /graph/{scope}`), the graph page (`/viz`), the touch door and the utterance-keyed background recall exist; the recall landed 2026-12-30 on both surfaces (`?q=` on the session read and `mem_core::view::background`, answered as the DTO's `background`), and its carrier is settled the same day — a log row: role `SYSTEM`, kind `BACKGROUND`, written by the turn's opener ahead of the utterance. The page's feedback path and the time replay are declared, not built.
+**Status**: Accepted (design; 2026-12-30). The graph read (`GET /graph/{scope}`), the graph page (`/viz`), the touch door and the utterance-keyed background recall exist; the recall landed 2026-12-30 on both surfaces (`?q=` on the session read and `mem_core::view::background`, answered as the DTO's `background`), its carrier is settled the same day — a log row: role `SYSTEM`, kind `BACKGROUND`, written by the turn's opener ahead of the utterance — and gravity's half landed with it (passes the utterance on the read, injects the block before the user's message, opens the turn with that row first and keeps it in the close's keep list). The page's feedback path and the time replay are declared, not built.
 **Date**: 2026-12-30
 **Chinese**: [0031-the-force-feedback-graph.zh-CN.md](0031-the-force-feedback-graph.zh-CN.md)
 

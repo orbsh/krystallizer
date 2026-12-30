@@ -123,7 +123,7 @@ in-process 不是第二道门：`InProcessSurface` 在调用方进程内链接�
 
 | gravity 操作 | gravity 侧名称 | 门 | mem-core 原语 | 状态 |
 |---|---|---|---|---|
-| 轮首取投影（头部是 k10r 渲染的文本，格式由 gravity 配置给出；`struct` 被拒） | `MemorySurface::fetch_session` | `GET /channels/{c}/members/{m}/session?format=` | `ChannelStore::fetch_full` + `render::render_head` | 已落；签名不随指针裁决变动——读取是**那个成员**发出的动作（盖它的游标，答案也是它的投影） |
+| 轮首取投影（头部是 k10r 渲染的文本，格式由 gravity 配置给出；`struct` 被拒），外加以发言为查询的背景（ADR-0031 §6） | `MemorySurface::fetch_session` | `GET /channels/{c}/members/{m}/session?format=&q=` | `ChannelStore::fetch_full` + `render::render_head` + `view::background`（`q` 给了用户发言时） | 已落；签名不随指针裁决变动——读取是**那个成员**发出的动作（盖它的游标，答案也是它的投影）。gravity 用 `q` 传发言，把 `background` 块放在用户发言之前，并把它写成轮次的第一行（role system、kind BACKGROUND）、收尾保留清单里带上它；`recall_memory` 仍留给轮次中的后续追问（2026-12-30） |
 | 轮次开启 / 追加 / 收尾——轮次号由存储在**第一次写入**时发（写的就是开启这一轮的那一行，即用户那句话），后续每一行都在这个号下写，轮次以一条 `kind = FINAL` 记录收尾、点明保留的**记录**，其余由存储收敛（ADR-0024） | `ChannelStore::append_opening` / `append` / `close_turn` | `POST /channels/{c}/messages`（不带 `turn_id` = 开启，带 = 追加）、`POST /channels/{c}/turns/{t}/close` | `MessageKey`、`kind::FINAL`、`Collection::purge` | 已落 |
 | 压缩落地（摘要 + 它本会选择的切点） | gravity 的尾分支（`compress`） | `POST /channels/{c}/members/{m}/checkpoint` | `ChannelStore::complete_checkpoint` | 2026-10-26 两侧都落（ADR-0017） |
 | 任务进度（一步一 task 行；读随轮首投影，完成在执行点写） | ADR-0003 §3/§4 | 读侧随 `GET /channels/{c}/members/{m}/session`；任务门是 `POST /tasks/{scope}`（正文可给 `task_id`，uuid7；答案带回它）、`POST /tasks/{scope}/{id}/move`、`GET /tasks/{scope}?state=`——每个 task 行都带自己的 `task_id`，那是它在 node id 之外的身份 | 任务顶点 + `task_links` 边，与事实同图；状态单在 ns 44 | 2026-10-27 落地（ADR-0021）；身份 2026-12-01 |
