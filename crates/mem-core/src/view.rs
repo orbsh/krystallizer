@@ -24,9 +24,16 @@
 
 use crate::channel::{member_role, role, ChannelStore, SessionView};
 use crate::graph::Viewer;
-use crate::graph::{FactView, GraphStore, IngestError};
+use crate::graph::{FactView, GraphStore, IngestError, Recall};
+use crate::render::RenderFormat;
 use okm_core::Uuid7;
 use std::collections::BTreeSet;
+
+/// The recall defaults the recall door and the session read's
+/// utterance-keyed background share: ten landing seeds and twenty shown
+/// facts — ADR-0010 §5's few-hundred-token answer, one representation.
+pub const RECALL_SEEDS: usize = 10;
+pub const RECALL_BUDGET: usize = 20;
 
 /// The corpus the head reads.
 ///
@@ -137,6 +144,36 @@ pub fn assemble(
         )?,
     };
     Ok(Projection { head, view })
+}
+
+/// The utterance-keyed background (ADR-0031 §6): the user's own words are the
+/// query, and ONE recall is the answer — landing, the landed community,
+/// rendered in the requested format, budget-capped, possibly empty (ADR-0003's
+/// legal "nothing landed"). No LLM decides it and none is called.
+///
+/// `ts_ms` is the read's caller clock: when it rides the read the shown facts
+/// count as reads and re-fold their weight, as in any stamped recall
+/// (ADR-0005); absent, the answer is served and nothing is counted. This is
+/// the in-process seam's entry point: the HTTP session read and gravity's
+/// in-process surface both call it, so the two answer the same block from the
+/// same query.
+pub fn background(
+    graph: &mut GraphStore,
+    scope: u64,
+    utterance: &str,
+    ts_ms: Option<u64>,
+    format: RenderFormat,
+    viewer: Viewer,
+) -> Result<Recall, IngestError> {
+    graph.recall(
+        scope,
+        utterance,
+        RECALL_SEEDS,
+        ts_ms,
+        RECALL_BUDGET,
+        format,
+        viewer,
+    )
 }
 
 /// One MESSAGE as the LLM reads it (ADR-0009 §2): consecutive records from the

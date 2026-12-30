@@ -666,6 +666,14 @@ pub struct SessionDto {
     /// and in what shape is knowledge policy, so it is decided here and not in each caller. `null`
     /// when nothing is owed — an empty heading teaches a model nothing.
     pub owed: Option<String>,
+    /// THE UTTERANCE-KEYED BACKGROUND (ADR-0031 §6): one recall answer asked
+    /// with the user's own words at this read — the same representation the
+    /// recall door answers (`text` under a text format, `facts` under `struct`).
+    /// `null` when the read carried no utterance, or the recall showed nothing
+    /// (an empty heading teaches a model nothing). The CALLER places it in the
+    /// prompt before the user's utterance; it is not part of the projection's
+    /// order.
+    pub background: Option<RecallDto>,
     /// A newer node without a summary sits above the coverage point: a
     /// compression is in flight, and a second pass over the same span would be
     /// a wasted model call. The answer above is still complete — the read falls
@@ -695,6 +703,7 @@ impl SessionDto {
         compress: Option<mem_core::CompressionVerdict>,
         messages: Vec<ModelMessageDto>,
         owed: Option<String>,
+        background: Option<RecallDto>,
         // Whether the in-flight marker still holds the span. The DOOR decides:
         // the marker is a lease, and only the door has the clock to age it
         // (`mem_core::compress::marker_expired`).
@@ -740,6 +749,7 @@ impl SessionDto {
             coverage_sub: p.view.coverage.sub,
             summary: p.view.summary,
             owed,
+            background,
             compressing,
             suggested_turn: p.view.suggested.turn_id,
             suggested_ts: p.view.suggested.ts_ms,
@@ -776,6 +786,12 @@ pub struct SessionQuery {
     /// that is a deployment fact, not a policy — and everything the projection carries (head and
     /// owed) is read from it. Absent = the store's default scope.
     pub scope: Option<u64>,
+    /// The user's UTTERANCE (ADR-0031 §6): when present, k10r asks the graph
+    /// once with these words and rides the rendered recall answer as the
+    /// background block ahead of the utterance. Absent = no block; the read
+    /// is the projection alone. The block is k10r's to select and render —
+    /// the door only carries the query.
+    pub q: Option<String>,
 }
 
 /// Parse the caller's `format` value. Absent is the default
@@ -891,6 +907,26 @@ async fn fetch_session(
             .into_iter()
             .map(ModelMessageDto::from)
             .collect();
+    // ADR-0031 §6: the utterance-keyed background — the user's own words asked
+    // against the graph at this read, one recall answer rendered by k10r and
+    // placed before the utterance by the caller. No utterance = no block; an
+    // answer that shows nothing (the legal "nothing landed") is no block either,
+    // because an empty heading teaches a model nothing.
+    let background = match query.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+        Some(utterance) => {
+            let recall = mem_core::view::background(
+                &mut graph,
+                scope,
+                utterance,
+                query.ts_ms,
+                format,
+                mem_core::graph::Viewer::member(member_id),
+            )
+            .map_err(FactError::from)?;
+            (recall.shown > 0).then(|| RecallDto::from_recall(format, recall))
+        }
+        None => None,
+    };
     let compressing = projection.view.compressing
         && !mem_core::compress::marker_expired(&projection.view, now, &state.compression);
     Ok(Json(SessionDto::new(
@@ -899,6 +935,7 @@ async fn fetch_session(
         verdict,
         messages,
         owed,
+        background,
         compressing,
     )))
 }
@@ -2331,13 +2368,13 @@ pub struct RecallQuery {
 }
 
 fn default_seed_count() -> usize {
-    10
+    mem_core::view::RECALL_SEEDS
 }
 
 /// The read side's default budget: ~20 fact lines, the few-hundred-token
 /// answer ADR-0010 §5 asks for (a fact line is ~15 tokens).
 fn default_budget() -> usize {
-    20
+    mem_core::view::RECALL_BUDGET
 }
 
 /// One recall (`GET /memories/{scope}/recall`): the landing seeds, the
@@ -2360,6 +2397,35 @@ pub struct RecallDto {
     pub text: Option<String>,
     pub shown: usize,
     pub total: usize,
+}
+
+impl RecallDto {
+    /// One recall answer as the wire shape — the recall door and the session
+    /// read's utterance-keyed background arrive through the same conversion,
+    /// so the two answers cannot drift in shape or in representation.
+    fn from_recall(format: mem_core::RenderFormat, recall: mem_core::Recall) -> Self {
+        let structured = !format.renders_text();
+        Self {
+            format: format.name(),
+            communities: recall.communities,
+            seeds: structured.then(|| {
+                recall
+                    .seeds
+                    .into_iter()
+                    .map(|s| SeedDto {
+                        node_id: s.node_id,
+                        score: s.score,
+                        name: s.name,
+                        kind: s.kind,
+                    })
+                    .collect()
+            }),
+            facts: structured.then(|| recall.facts.into_iter().map(FactViewDto::from).collect()),
+            text: recall.text,
+            shown: recall.shown,
+            total: recall.total,
+        }
+    }
 }
 
 /// `GET /graph/{scope}/search?q=&k=` — vector landing over one scope's
@@ -2609,33 +2675,13 @@ async fn recall_facts(
 ) -> Result<Json<Vec<RecallDto>>, FactError> {
     let viewer = parse_viewer(query.viewer.as_deref())?;
     let format = parse_format(query.format.as_deref())?;
-    let structured = !format.renders_text();
     let mut graph = state.graph.lock().await;
     let mut answers = Vec::with_capacity(queries.len());
     for q in &queries {
         let recall = graph
             .recall(scope, q, query.k, query.ts_ms, query.budget, format, viewer)
             .map_err(FactError::from)?;
-        answers.push(RecallDto {
-            format: format.name(),
-            communities: recall.communities,
-            seeds: structured.then(|| {
-                recall
-                    .seeds
-                    .into_iter()
-                    .map(|s| SeedDto {
-                        node_id: s.node_id,
-                        score: s.score,
-                        name: s.name,
-                        kind: s.kind,
-                    })
-                    .collect()
-            }),
-            facts: structured.then(|| recall.facts.into_iter().map(FactViewDto::from).collect()),
-            text: recall.text,
-            shown: recall.shown,
-            total: recall.total,
-        });
+        answers.push(RecallDto::from_recall(format, recall));
     }
     Ok(Json(answers))
 }

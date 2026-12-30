@@ -508,3 +508,87 @@ fn a_private_fact_reaches_only_its_author_in_the_projection() {
         "the peer sees only what is open"
     );
 }
+
+/// A deterministic stand-in for the embedding model: the query lands on the
+/// node whose word it names, and on nothing for anything else.
+struct KeywordEmbedder;
+
+impl mem_core::Embedder for KeywordEmbedder {
+    fn dims(&self) -> usize {
+        3
+    }
+
+    fn embed(&self, text: &str) -> Result<Vec<f32>, mem_core::EmbedError> {
+        let lowered = text.to_ascii_lowercase();
+        Ok(if lowered.contains("alpha") {
+            vec![1.0, 0.0, 0.0]
+        } else if lowered.contains("beta") {
+            vec![0.0, 1.0, 0.0]
+        } else {
+            vec![0.0, 0.0, 1.0]
+        })
+    }
+}
+
+/// ADR-0031 §6: the utterance is the query and ONE recall is the answer —
+/// rendered in the requested format, budget-capped, possibly empty. This is
+/// the in-process seam's entry point (the same function the HTTP read calls).
+#[test]
+fn the_utterance_keyed_background_is_one_recall_rendered_by_k10r() {
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut graph = mem_core::graph::GraphStore::open(dir.path())
+        .unwrap()
+        .with_embedder(Arc::new(KeywordEmbedder));
+    graph
+        .ingest(
+            DEFAULT_SCOPE,
+            &tuple(r#"["alpha","thing",{},"IS",{},"beta","thing",{}]"#),
+        )
+        .unwrap();
+
+    let answer = mem_core::view::background(
+        &mut graph,
+        DEFAULT_SCOPE,
+        "what about alpha?",
+        None,
+        mem_core::RenderFormat::Plaintext,
+        mem_core::graph::Viewer::DEPLOYMENT,
+    )
+    .unwrap();
+    assert!(answer.shown >= 1, "the query landed and showed its fact");
+    let text = answer.text.expect("a text format rides the text");
+    assert!(
+        text.contains("alpha") && text.contains("-[IS]->"),
+        "the answer is the rendered landed community: {text}"
+    );
+
+    // Nothing lands: a legal empty answer, never an error (ADR-0003).
+    let empty = mem_core::view::background(
+        &mut graph,
+        DEFAULT_SCOPE,
+        "completely unrelated words",
+        None,
+        mem_core::RenderFormat::Plaintext,
+        mem_core::graph::Viewer::DEPLOYMENT,
+    )
+    .unwrap();
+    assert_eq!(empty.shown, 0);
+    assert!(empty.seeds.is_empty());
+
+    // A stamped read counts the shown facts as reads, the same discipline as
+    // the recall door (ADR-0005).
+    let counted = mem_core::view::background(
+        &mut graph,
+        DEFAULT_SCOPE,
+        "what about alpha?",
+        Some(5000),
+        mem_core::RenderFormat::Plaintext,
+        mem_core::graph::Viewer::DEPLOYMENT,
+    )
+    .unwrap();
+    let fact = counted.facts.first().expect("one fact shown");
+    assert!(fact.edge.read_count >= 1);
+    assert_eq!(fact.edge.last_read, 5000);
+}
