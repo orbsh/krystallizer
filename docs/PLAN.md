@@ -47,6 +47,13 @@ Phases reference ADRs; design content lives in the ADRs, never here. This file i
 - [x] Phase 5's SKILL slice — the skill node — 2026-10-26 — ADR-0015
 - [x] Counts at the call — 2026-10-26 — ADR-0018
 - [x] The vector side table — 2026-10-26 — ADR-0019
+- [ ] Phase 6 — The force-feedback graph — ADR-0031
+  - [ ] 6a — the utterance-keyed background: the session read takes the user's utterance as a parameter, and k10r inserts one recall answer (landing → the landed community → rendered text, budget-capped, legal empty) before the utterance as the background block — the parameter shape settled here, on the HTTP door and the in-process seam (ADR-0031 §6)
+  - [ ] 6b — the block's carrier: reproduced byte-for-byte on the next read so the prompt-cache prefix holds — a recorded log row ahead of the utterance (its kind) or the active list's own block; a test pins that the second read reproduces the block
+  - [ ] 6c — gravity: passes the utterance on the session read and places the background block before the user message; `recall_memory` stays for mid-turn follow-ups
+  - [ ] 6d — the page's feedback path: a human gesture (stay / cite / correct) reaches the core touch door; settle the gesture → kind map (the door reports `Touch::Tool` only today) or a counter of its own — the write goes through the core door, never the analysis one
+  - [ ] 6e — the operation trail read: an analysis-class door serves a scope's operations along time (the log records, each fact's `since`, the counters and rings) for the replay; ADR-0028 §4's boundary stands (no as-of belief query)
+  - [ ] 6f — the force-feedback view: the graph page renders that trail — gravity's operations on the graph (a recall landing, an ingest, a merge or split, a task move, a skill invocation, a code run) with the person's touch on the same edges — as the session's presentation rather than a session-history list
 
 ## Repo hygiene (maintenance, not phase work)
 
@@ -71,4 +78,3 @@ Phases reference ADRs; design content lives in the ADRs, never here. This file i
 - [ ] Populating relations from documents — deferred 2026-10-31 — `docs/ideas/hypergraph-population.md`
 - [ ] Cross-member conflict resolution — facts are immutable and identity is its own layer (ADR-0029, draft), so "two members believe incompatible things" is representable and not adjudicated (`team-shaped-memory` §8)
 - [ ] No subscription, no push — k10r never calls an executor; every trigger is pull-side (ADR-0007 as revised, ADR-0016)
-- [ ] The force-feedback graph — ADR-0031: history is a time projection of the graph and the graph carries three roles (operation panel, feedback panel, debugger). A session is presented as that view rather than a session-history list; the turn reads base context (head, summary, owed, increment), recalls the user's utterance into a background block before the utterance (no LLM), and keeps the per-turn list append cache-stable. Owed: the page's feedback path (a gesture → touch, and which kind a human gesture counts as), the utterance-keyed background (the read door's parameter shape and whether the block is a recorded log row), and the time replay; the touch door and `GET /graph/{scope}` already exist.
