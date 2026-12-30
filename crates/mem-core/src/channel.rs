@@ -1750,4 +1750,13 @@ pub mod kind {
     /// rows the closing record did not name. Never projected, never shown to a
     /// person — it is the store's bookkeeping for the turn axis.
     pub const FINAL: u8 = 3;
+    /// The utterance-keyed background block (ADR-0031 §6): the recall answer
+    /// k10r rendered for the user's utterance (`?q=` on the session read),
+    /// written by the turn's OPENER as its FIRST row — role `SYSTEM`, ahead of
+    /// the utterance — so the next read's increment reproduces it in key order,
+    /// byte-for-byte, and the prompt-cache prefix holds. The store keeps it like
+    /// any row; it is not part of the merged conversation rendering (`messages`
+    /// skips non-TEXT kinds), which is what lets the increment carry it as the
+    /// prompt's system block.
+    pub const BACKGROUND: u8 = 4;
 }

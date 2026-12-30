@@ -592,3 +592,76 @@ fn the_utterance_keyed_background_is_one_recall_rendered_by_k10r() {
     assert!(fact.edge.read_count >= 1);
     assert_eq!(fact.edge.last_read, 5000);
 }
+
+/// ADR-0031 §6 / PLAN 6b: the background block's carrier is a log row — kind
+/// `BACKGROUND`, role `SYSTEM` — written by the turn's opener ahead of the
+/// utterance. The next projection replays it in key order, byte-for-byte (the
+/// prompt-cache prefix), and the merged conversation view leaves it out.
+#[test]
+fn the_background_row_replays_byte_for_byte_ahead_of_the_utterance() {
+    let (_d, mut stores) = open();
+    let channel = 7u64;
+    let block = "community c1 · 2 nodes / 1 facts\nn1 alpha [thing]\nn1 -[IS]-> n2 · w=0.346 · c=0.90 · since=0";
+
+    // The turn opens WITH its background prelude; the utterance follows under
+    // the same turn id.
+    let opened = stores
+        .channels
+        .append_opening(channel, 1000, 0, role::SYSTEM, kind::BACKGROUND, block)
+        .unwrap();
+    let turn = opened.turn_id;
+    stores
+        .channels
+        .append(
+            channel,
+            turn,
+            1000,
+            1,
+            role::USER,
+            kind::TEXT,
+            "tell me about alpha",
+        )
+        .unwrap();
+    stores
+        .channels
+        .append(
+            channel,
+            turn,
+            1001,
+            0,
+            role::ASSISTANT,
+            kind::TEXT,
+            "it is IS beta",
+        )
+        .unwrap();
+    stores
+        .channels
+        .close_turn(
+            channel,
+            turn,
+            1002,
+            0,
+            role::ASSISTANT,
+            "",
+            &[(1000, 0), (1000, 1), (1001, 0)],
+        )
+        .unwrap();
+
+    let p = projection(&mut stores);
+    assert_eq!(p.view.increment.len(), 3);
+    let (_, first) = &p.view.increment[0];
+    assert_eq!(first.kind, kind::BACKGROUND, "the prelude sorts first");
+    assert_eq!(first.role, role::SYSTEM);
+    assert_eq!(first.content, block, "byte-for-byte on the next read");
+    assert_eq!(
+        p.view.increment[1].1.content, "tell me about alpha",
+        "the utterance follows the block"
+    );
+
+    // The merged conversation rendering is the spoken rows only: the system
+    // block rides the increment, not the transcript.
+    let merged = mem_core::view::messages_of(&stores.channels, channel, &p.view.increment).unwrap();
+    assert_eq!(merged.len(), 2);
+    assert_eq!(merged[0].role, "user");
+    assert_eq!(merged[1].role, "assistant");
+}

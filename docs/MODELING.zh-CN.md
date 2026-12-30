@@ -151,7 +151,7 @@ pub struct MessageKey {
   ——存储自己知道，不用问谁。
 - `ts_ms` 是**调用方**的钟（ADR-0008 §3）；`sub` 破轮内同毫秒平手（单写者、顺序追加）。
 - 行：`role u8`（user/assistant/tool/system）、`kind u8`（text / tool_call / tool_result /
-  final）、`content String`。存储持有完整行，剪枝归视图（ADR-0006）。
+  final / background——ADR-0031 §6：以发言为查询的召回块，写成轮次的第一行）、`content String`。存储持有完整行，剪枝归视图（ADR-0006）。
 - **轮次的生命周期就在这些行里。** 每一轮随跑随写；有开启记录、没有 `FINAL` 的轮次是
   OPEN，投影标出它并把它排除在模型视图之外——多个轮次同时开着（插话、挂在冷调用上的
   轮次）因此不需要任何特殊处理，"没写完"也从不等于"写坏了"。轮次以**一条**

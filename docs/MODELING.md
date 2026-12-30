@@ -174,7 +174,8 @@ pub struct MessageKey {
 - `ts_ms` is the CALLER's clock (ADR-0008 §3); `sub` breaks ties within one
   millisecond inside a turn (one writer, sequential appends).
 - Row: `role u8` (user/assistant/tool/system), `kind u8` (text / tool_call /
-  tool_result / final), `content String`. Storage holds the full row — pruning is
+  tool_result / final / background — ADR-0031 §6: the utterance's recall block,
+  written as the turn's first row), `content String`. Storage holds the full row — pruning is
   the view's job (ADR-0006).
 - **The turn's lifecycle is in these rows.** Every round is written as it runs; a
   turn with an open record and no `FINAL` is OPEN, and the projection marks it and

@@ -58,8 +58,10 @@ and across two turns the same client opened; the store already owns the one
 counter that cannot.
 
 It mints at the turn's FIRST WRITE. A turn exists because a user said
-something: the row carrying that sentence and the mint are one call, and the
-store reads `last_turn + 1` inside it — at that moment the previous turn is
+something: the turn's opening write and the mint are one call — that write is
+the utterance's own background prelude when its session read produced one
+(ADR-0031 §6), the row carrying the sentence itself otherwise — and the store
+reads `last_turn + 1` inside it — at that moment the previous turn is
 already in the log, so the log is the only evidence the mint needs. Two turns
 starting in one channel therefore cannot be handed one id (they are two writes,
 serialized by the store), and a turn abandoned before its first row consumes
