@@ -42,6 +42,10 @@ async fn the_page_and_its_library_come_from_the_same_origin_as_the_data() {
     // only through the core touch door — never through the door it reads.
     assert!(html.contains("edges/${link.key}/touch"));
     assert!(html.contains("gesture"));
+    // The operation trail (ADR-0031 §5, PLAN 6f): the page renders what the
+    // analysis trail door serves as the session's presentation.
+    assert!(html.contains("trail?k="));
+    assert!(html.contains("trail-list"));
     assert!(!html.contains("http://") && !html.contains("https://"));
 
     let library = client

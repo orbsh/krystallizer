@@ -20,6 +20,12 @@
   `stay` (attention held -- a read) and `cite` (the fact was used -- a consult);
   a correction is not a gesture here, it is an ordinary graph write through the
   core write doors (POST /memories/{scope}, /merge, /split).
+
+  The graph is the PRESENT state; the trail panel is the projection along time
+  (ADR-0031 §5, PLAN 6f) -- `GET /graph/{scope}/trail` answers the scope's
+  operations in order (the channel-log records, each fact's assertion, the
+  accesses the rings remember), so the session is presented as the graph and
+  its operations rather than as a session-history list.
 -->
 <style>
   :root { --bg:#0b1020; --panel:#121a30; --line:#243055; --text:#dbe4ff; --dim:#8b9ac4; }
@@ -42,7 +48,7 @@
   .seg button { border:0; border-radius:0; flex:1; background:transparent; }
   .seg button.on { background:#2b3d6b; color:#fff; }
   #stats { color:var(--dim); margin-top:8px; font-variant-numeric:tabular-nums; }
-  #detail { top:12px; right:12px; width:300px; max-height:calc(100% - 24px); overflow:auto; display:none; }
+  #detail { top:12px; right:12px; width:300px; max-height:calc(54vh - 12px); overflow:auto; display:none; }
   #detail h2 { margin:0 0 6px; font-size:13px; word-break:break-all; }
   #detail .meta { color:var(--dim); margin-bottom:8px; }
   #detail .body { color:var(--text); margin-bottom:8px; line-height:1.55; }
@@ -55,6 +61,22 @@
   #msg { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); color:var(--dim); }
   #detail .cite { margin-left:6px; padding:1px 6px; font-size:11px; }
   #detail .cite.on { background:#2b3d6b; color:#ffd479; }
+  #trail { right:12px; bottom:12px; width:340px; max-height:44vh; display:flex; flex-direction:column; }
+  #trail .trail-head { display:flex; align-items:center; gap:6px; margin-bottom:6px; }
+  #trail .trail-title { font-weight:600; color:#a9bbf0; }
+  #trail #cursor { flex:1; min-width:0; }
+  #trail #trail-at { color:var(--dim); font-variant-numeric:tabular-nums; min-width:46px; text-align:right; }
+  #trail-list { list-style:none; margin:0; padding:0; overflow:auto; flex:1; }
+  #trail-list li { display:flex; gap:6px; align-items:baseline; padding:3px 0; border-top:1px solid var(--line);
+    cursor:pointer; color:#5c6a92; font-size:12px; }
+  #trail-list li.seen { color:var(--text); }
+  #trail-list li.cur { background:#1d2a4d; }
+  #trail-list .t { flex:none; color:var(--dim); font-variant-numeric:tabular-nums; }
+  #trail-list .tag { flex:none; width:48px; font-size:11px; }
+  #trail-list .tag.record { color:#8b9ac4; }
+  #trail-list .tag.assert { color:#84d19a; }
+  #trail-list .tag.access { color:#ffd479; }
+  #trail-list .x { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   #legend { bottom:12px; left:12px; max-width:320px; display:none; }
   #legend .item { display:flex; align-items:center; gap:6px; }
   #legend .sw { width:9px; height:9px; border-radius:50%; }
@@ -111,6 +133,15 @@
 
 <div class="panel" id="detail"></div>
 <div class="panel" id="legend"></div>
+<div class="panel" id="trail">
+  <div class="trail-head">
+    <span class="trail-title">轨迹</span>
+    <button id="play" title="按时间回放">▶</button>
+    <input id="cursor" type="range" min="0" max="0" value="0">
+    <span id="trail-at">—</span>
+  </div>
+  <ul id="trail-list"></ul>
+</div>
 <div id="msg"></div>
 
 <script src="/viz/vendor/3d-force-graph.js"></script>
@@ -191,9 +222,10 @@
     .nodeVal(n => Math.pow(radius(n), 3))
     .nodeColor(n => (selected && n.id !== selected.id && !neighbours.has(n.id)) ? '#33415f' : nodeColour(n))
     .nodeLabel(nodeLabel)
-    .linkColor(l => (selected && (l.source.id === selected.id || l.target.id === selected.id))
-      ? '#ffd479' : '#3a4a72')
-    .linkWidth(l => (selected && (l.source.id === selected.id || l.target.id === selected.id)) ? 1.6 : 0.4)
+    .linkColor(l => focusEdge && l.key === focusEdge ? '#ff9d5c'
+      : (selected && (l.source.id === selected.id || l.target.id === selected.id)) ? '#ffd479' : '#3a4a72')
+    .linkWidth(l => focusEdge && l.key === focusEdge ? 2.4
+      : (selected && (l.source.id === selected.id || l.target.id === selected.id)) ? 1.6 : 0.4)
     .linkDirectionalArrowLength(3)
     .linkDirectionalArrowRelPos(1)
     .linkLabel(l => `<div class="cd-title">${escapeHtml(l.kind)}</div>`
@@ -257,8 +289,131 @@
       msg(gesture === 'stay'
         ? `停留已记 · 读 ${view.read_count} · w${weight(link.weight)}`
         : `引用已记 · 用 ${view.tool_count} · w${weight(link.weight)}`);
+      loadTrail(currentScope); // the access this touch just recorded shows on the trail
     } catch (e) {
       msg(`这次${gesture === 'stay' ? '停留' : '引用'}没记上：${e.message}`, true);
+    }
+  }
+
+  // ---- the operation trail — the session as it happened (ADR-0031 §5–§6) --
+  //
+  // The graph draws the PRESENT state; this panel is the projection along
+  // time: `GET /graph/{scope}/trail` answers the scope's operations in order —
+  // the channel-log records (what was said, the tool calls gravity made), each
+  // fact's assertion, and the accesses the rings remember. The cursor is a
+  // RENDERING pointer, not an as-of belief read (ADR-0028 §4): moving it
+  // reveals events and lights the edge an event names; it never rebuilds the
+  // graph as it stood then.
+  const TRAIL_K = 300;
+  const KIND_LABEL = { 0: 'text', 1: 'tool_call', 2: 'tool_result', 4: 'background' };
+  let trail = [];       // events, time ascending, as the door answered
+  let trailRows = [];   // the <li> of each event
+  let trailT0 = 0;      // the first event's clock (the list's zero)
+  let linkByKey = new Map();
+  let cursor = 0;
+  let playing = null;
+  let focusEdge = null; // the edge the cursor's event names — drawn in orange
+
+  const trailTime = (at) => {
+    const d = Math.max(0, at - trailT0);
+    if (d < 60000) return `+${(d / 1000).toFixed(1)}s`;
+    const m = Math.floor(d / 60000), s = Math.round((d % 60000) / 1000);
+    return `+${m}m${String(s).padStart(2, '0')}s`;
+  };
+  const nodeName = (n) => n.name || `#${n.id}`;
+
+  function trailLine(e) {
+    if (e.shape === 'record') {
+      const who = e.sender_name || e.sender || e.role || '?';
+      const kind = KIND_LABEL[e.kind] ?? `kind ${e.kind}`;
+      return `${who} · ${kind}: ${truncate(e.content || '', 90)}`;
+    }
+    if (e.shape === 'assert') {
+      const f = e.fact || {};
+      const src = f.src?.name || (f.src?.user ? 'user' : `#${f.src?.node_id}`);
+      const dst = f.dst?.name || (f.dst?.user ? 'user' : `#${f.dst?.node_id}`);
+      return `${f.kind} ${src} → ${dst}`;
+    }
+    const link = linkByKey.get(e.edge);
+    const about = link ? ` ${nodeName(link.source)} → ${nodeName(link.target)}` : '';
+    return `${e.kind || '?'}${about}`;
+  }
+
+  function drawTrailList() {
+    const ul = $('trail-list');
+    trailRows = trail.map((e, i) => {
+      const li = document.createElement('li');
+      const t = document.createElement('span');
+      t.className = 't';
+      t.textContent = trailTime(e.at);
+      const g = document.createElement('span');
+      g.className = `tag ${e.shape}`;
+      g.textContent = e.shape;
+      const x = document.createElement('span');
+      x.className = 'x';
+      x.textContent = trailLine(e);
+      li.title = e.shape === 'record' ? (e.content || '')
+        : `${new Date(e.at).toLocaleString()} ${trailLine(e)}`;
+      li.append(t, g, x);
+      li.onclick = () => { stopPlay(); setCursor(i); };
+      return li;
+    });
+    ul.replaceChildren(...trailRows);
+    $('cursor').max = Math.max(0, trail.length - 1);
+  }
+
+  function showCursor() {
+    trailRows.forEach((li, i) => {
+      li.classList.toggle('seen', i <= cursor);
+      li.classList.toggle('cur', i === cursor);
+    });
+    $('cursor').value = cursor;
+    const e = trail[cursor];
+    $('trail-at').textContent = e ? trailTime(e.at) : '—';
+    if (trailRows[cursor]) trailRows[cursor].scrollIntoView({ block: 'nearest' });
+    focusEdge = e && e.shape === 'assert' ? (e.fact?.key ?? null)
+      : e && e.shape === 'access' ? e.edge : null;
+    Graph.linkColor(Graph.linkColor());
+    Graph.linkWidth(Graph.linkWidth());
+  }
+
+  function setCursor(i) {
+    if (!trail.length) return;
+    cursor = Math.max(0, Math.min(trail.length - 1, i));
+    showCursor();
+  }
+
+  function stopPlay() {
+    if (playing) { clearInterval(playing); playing = null; }
+    $('play').textContent = '▶';
+  }
+
+  function startPlay() {
+    if (!trail.length) return;
+    if (cursor >= trail.length - 1) setCursor(0); // a replay runs from the start
+    $('play').textContent = '⏸';
+    playing = setInterval(() => {
+      if (cursor >= trail.length - 1) { stopPlay(); return; }
+      setCursor(cursor + 1);
+    }, 600);
+  }
+  $('play').onclick = () => { if (playing) stopPlay(); else startPlay(); };
+  $('cursor').oninput = () => { stopPlay(); setCursor(Number($('cursor').value)); };
+
+  async function loadTrail(scope) {
+    try {
+      const response = await fetch(`/graph/${scope}/trail?k=${TRAIL_K}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      trail = await response.json();
+      trailT0 = trail.length ? trail[0].at : 0;
+      cursor = trail.length ? trail.length - 1 : 0;
+      drawTrailList();
+      showCursor();
+    } catch (e) {
+      trail = [];
+      drawTrailList();
+      showCursor();
+      msg(`读 /graph/${scope}/trail 失败：${e.message}`, true);
     }
   }
 
@@ -475,6 +630,7 @@
     currentScope = scope;
     stayed.clear(); cited.clear();
     if (stayTimer) { clearTimeout(stayTimer); stayTimer = null; }
+    stopPlay();
     msg('');
     try {
       const response = await fetch(`/graph/${scope}`);
@@ -482,6 +638,7 @@
       const data = await response.json();
       const { nodes, links, dropped, total } = applyCap(data.nodes || [], data.links || [], cap);
       graphData = { nodes, links };
+      linkByKey = new Map(links.map(l => [l.key, l]));
       selected = null; neighbours = new Set();
       $('detail').style.display = 'none';
       Graph.graphData(graphData);
@@ -490,6 +647,7 @@
       renderLegend();
       $('stats').textContent = `节点 ${nodes.length}/${total} · 边 ${links.length}`
         + (dropped ? ` · 上限外 ${dropped} 条边` : '');
+      await loadTrail(scope);
     } catch (e) {
       msg(`读 /graph/${scope} 失败：${e.message}`, true);
     }
