@@ -102,6 +102,7 @@ analysis 类的门读；它永不在消费者的回合路径上，也永不作�
 | `GET /graph/{scope}/entities/{node_id}/edges?viewer=` | `GraphStore::out_facts`（一跳，两端都已解析）——检视用；调用方要自己组更深的走法也从这里起步 | 事实（37）+ 实体（36） | 已落（2026-10-17）；读者（2026-12-01） |
 | `GET /graph/{scope}/entities/{node_id}/anchored` | `GraphStore::anchored`——实体锚定入口（PLAN 4b）：先给碰这个节点的边，再接它的 `community_id` 切片，权重降序；未知节点 404 | 实体（36）+ 事实（37） | 已落（2026-10-20） |
 | `GET /graph/{scope}/timeline?k=&viewer=` | `GraphStore::timeline`——时间入口：该 scope 的事实按 `since` 排，最新在前，走 `by_since` 面（该面不带 scope：别的 scope 的键跳过） | 事实（37） | 已落（2026-10-20） |
+| `GET /graph/{scope}/trail?since=&until=&k=&viewer=` | `mem_core::trail::trail`——一个 scope 的操作沿时间排开（ADR-0031 §5）：行上 scope 指向本 scope 的频道的 channel log `record`、每条事实在其 `since` 上的 `assert`（计数器按现态带上）与环上的 `access`（秒级，不记 kind）；时间升序，同一毫秒内 record → assert → access；`since` 含、`until` 不含；`k` 留窗口内最新 N 条（默认 200）；viewer 过滤事实 | messages（33）+ channels（45）+ facts（37） | 已落 2026-12-30 |
 | `GET /graph/{scope}/chain?from=&kind=&hops=` | `GraphStore::chain`——因果入口：沿一个具名谓词逐跳，防环、有界；每行的 `depth` 就是行走的顺序 | 事实（37）+ 实体（36） | 已落（2026-10-20） |
 | `GET /graph/{scope}/facts/{edge_id}` | `GraphStore::fact_in_scope`——**确定性**读：写返回的那个 `edge_id` 直接读回来，没有查询、没有向量；scope 与边自身的端点核对，所以别的 scope 的 id 是 404（这正是参考链接的地址）。答案带断言的 `by`（`null` = 部署自己）与 `vis`（`1` 开放 / `0` 私人）——规则若读不到它的输入，就还不算规则 | 事实（37） | 已落（2026-10-20）；说话人（2026-12-01） |
 | `DELETE /graph/{scope}/facts/{edge_id}` | `GraphStore::withdraw`（okm 的 `unlink`：行与全部派生面条目在**一个**批里删净；204，或 id 在本 scope 不存在时 404） | 事实（37） | 已落（2026-10-20） |

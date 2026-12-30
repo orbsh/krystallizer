@@ -360,6 +360,7 @@ fn build(
             get(anchored_entity),
         )
         .route("/graph/{scope}/timeline", get(timeline_facts))
+        .route("/graph/{scope}/trail", get(trail_facts))
         .route("/graph/{scope}/chain", get(chain_facts))
         .route(
             "/graph/{scope}/facts/{key}",
@@ -2346,6 +2347,84 @@ pub struct TopQuery {
     pub viewer: Option<String>,
 }
 
+/// The trail door's query: the window (`since` inclusive, `until` exclusive,
+/// caller milliseconds) and how many of the window's NEWEST events to keep.
+#[derive(Deserialize)]
+pub struct TrailQuery {
+    #[serde(default)]
+    pub since: Option<u64>,
+    #[serde(default)]
+    pub until: Option<u64>,
+    #[serde(default = "default_trail_limit")]
+    pub k: usize,
+    /// Who is reading (absent = the deployment). See [`ViewerQuery`].
+    #[serde(default)]
+    pub viewer: Option<String>,
+}
+
+fn default_trail_limit() -> usize {
+    mem_core::trail::TRAIL_LIMIT
+}
+
+/// One trail event as the door answers it: `at` plus a shape-tagged payload
+/// (ADR-0031 §5). `shape` is `record` / `assert` / `access` — the three things
+/// the store keeps a time for.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "shape", rename_all = "lowercase")]
+pub enum TrailEventDto {
+    Record {
+        at: u64,
+        channel: u64,
+        key: MessageKeyDto,
+        sender: String,
+        sender_name: String,
+        role: Option<String>,
+        kind: u8,
+        end_ts_ms: u64,
+        content: String,
+    },
+    Assert {
+        at: u64,
+        fact: FactViewDto,
+    },
+    Access {
+        at: u64,
+        edge: String,
+        kind: String,
+    },
+}
+
+impl From<mem_core::trail::Event> for TrailEventDto {
+    fn from(event: mem_core::trail::Event) -> Self {
+        let at = event.at;
+        match event.op {
+            mem_core::trail::Operation::Record {
+                channel,
+                key,
+                row,
+                sender_name,
+            } => TrailEventDto::Record {
+                at,
+                channel,
+                key: MessageKeyDto::from(key),
+                sender: row.sender.to_string(),
+                sender_name,
+                role: mem_core::view::role_name(row.role).map(str::to_string),
+                kind: row.kind,
+                end_ts_ms: row.end_ts_ms,
+                content: row.content,
+            },
+            mem_core::trail::Operation::Assert { fact } => TrailEventDto::Assert {
+                at,
+                fact: FactViewDto::from(*fact),
+            },
+            mem_core::trail::Operation::Access { edge, kind } => {
+                TrailEventDto::Access { at, edge, kind }
+            }
+        }
+    }
+}
+
 /// The recall door's query: the landing query, the seed count, and the
 /// CALLER's clock (`ts_ms`). A clock that rides the call makes every served
 /// fact count as one read and re-folds its weight; absent, the answer is
@@ -2496,6 +2575,37 @@ async fn timeline_facts(
             .map(FactViewDto::from)
             .collect(),
     ))
+}
+
+/// `GET /graph/{scope}/trail?since=&until=&k=&viewer=` — the operation trail
+/// (ADR-0031 §5): the scope's operations along time as the store keeps them —
+/// the channel-log records of the scope's channels, each fact's assertion
+/// (`since`), and the accesses the rings remember. Analysis class, read-only;
+/// it is NOT an as-of read (ADR-0028 §4): an event says when something
+/// happened, the fact it names is served as it stands today.
+async fn trail_facts(
+    State(state): State<Arc<MemState>>,
+    Path(scope): Path<u64>,
+    Query(query): Query<TrailQuery>,
+) -> Result<Json<Vec<TrailEventDto>>, FactError> {
+    let viewer = parse_viewer(query.viewer.as_deref())?;
+    // ONE lock order (channel, then graph) — the same order the session read
+    // and the in-process seam take.
+    let mut channels = state.store.lock().await;
+    let mut graph = state.graph.lock().await;
+    let events = mem_core::trail::trail(
+        &mut channels,
+        &mut graph,
+        scope,
+        &mem_core::trail::Window {
+            since_ms: query.since,
+            until_ms: query.until,
+            limit: query.k,
+        },
+        viewer,
+    )
+    .map_err(FactError::from)?;
+    Ok(Json(events.into_iter().map(TrailEventDto::from).collect()))
 }
 
 /// `GET /graph/{scope}/chain?from=&kind=&hops=` — the causal entrance: follow ONE

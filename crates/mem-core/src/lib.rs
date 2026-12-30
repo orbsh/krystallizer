@@ -41,6 +41,7 @@ pub mod runs;
 pub mod service;
 pub mod skills;
 pub mod tasks;
+pub mod trail;
 pub mod view;
 
 /// The service's two keyspaces — one Fjall database (one directory, one
